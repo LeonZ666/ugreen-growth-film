@@ -22,19 +22,30 @@ GROWTH_REF_PATH = SKILL_ROOT / "references" / "child_growth_standard_wst423.md"
 VACCINE_REF_PATH = SKILL_ROOT / "references" / "china_vaccine_schedule.md"
 
 DIR_INBOX = "00_Inbox_待显影"
-DIR_REVIEW_SUB = "_待人工复核废片"
+DIR_REVIEW_SUB = "_待人工整理暂存"
 DIR_DUP_SUB = "重复文件"
-DIR_WASTE_SUB = "疑似废片"
+DIR_WASTE_SUB = "模糊抓拍暂存"
 DIR_HEALTH = "01_Health_发育健康追踪器"
 DIR_RAW_REPORTS = "Raw_Reports"
 DIR_TIMELINE = "02_Timeline_多模态成长编年史"
 DIR_MISSING_DATE = "_待补全日期照片"
+DIR_SURVEILLANCE_PICKUP = "Surveillance_客厅暖心抓拍"
 DIR_MUSEUM = "03_Museum_语录作品博物馆"
 DIR_ARTWORKS = "Artworks_涂鸦与手工"
 DIR_CERTS = "Certificates_奖状与证书"
 DIR_MAILBOX = "04_Time_Mailbox_时光信箱"
 DIR_SEALED = ".sealed_vault"
 DIR_SYSTEM = ".skill_system"
+
+DEFAULT_TAG_PALETTE = {
+    "人生首次": "#F59E0B",
+    "年度精选": "#EF4444",
+    "长辈周报已选": "#10B981",
+    "时光信箱珍藏": "#8B5CF6",
+    "4K珍藏原片": "#3B82F6",
+    "淡云标·待补日期": "#94A3B8",
+    "抓拍奇遇": "#EC4899",
+}
 
 AGE_BUCKETS = [
     (0.0, "00_孕期与出生"),
@@ -50,8 +61,8 @@ MEDICAL_DISCLAIMER = (
 )
 
 REFUSAL_MEDICAL_ADVICE = (
-    "【医疗安全护栏拦截】抱歉，《成长底片》仅提供客观体征记录与国标百分位比对，严禁生成医疗诊断、"
-    "病因判断或任何开药/剂量建议。建议您携带《应急就医病历卡》及原始体检单前往正规医院儿科或儿童保健科就诊。"
+    "【医疗安全护栏】抱歉，《成长底片》仅提供客观体征记录与国标百分位比对，严禁生成医疗诊断、"
+    "病因判断或任何开药/剂量建议。建议您携带《宝宝安心健康小卡》及原始体检单前往正规医院儿科或儿童保健科咨询。"
 )
 
 PERCENTILE_KEYS = ["P3", "P10", "P25", "P50", "P75", "P90", "P97"]
@@ -359,6 +370,7 @@ def init_workspace(
         ws / DIR_TIMELINE / "02_1至3岁_幼儿期",
         ws / DIR_TIMELINE / "03_3至6岁_学龄前",
         ws / DIR_TIMELINE / "04_6岁以上_学龄期",
+        ws / DIR_TIMELINE / DIR_SURVEILLANCE_PICKUP,
         ws / DIR_TIMELINE / DIR_MISSING_DATE,
         ws / DIR_MUSEUM / DIR_ARTWORKS,
         ws / DIR_MUSEUM / DIR_CERTS,
@@ -387,6 +399,11 @@ def init_workspace(
         (f"{DIR_SYSTEM}/vaccines.json", {"records": []}),
         (f"{DIR_SYSTEM}/medical_events.json", {"events": []}),
         (f"{DIR_SYSTEM}/quotes.json", {"quotes": []}),
+        (f"{DIR_SYSTEM}/media_index.json", {"items": []}),
+        (f"{DIR_SYSTEM}/visual_diary.json", {"entries": []}),
+        (f"{DIR_SYSTEM}/video_assets.json", {"videos": []}),
+        (f"{DIR_SYSTEM}/tags.json", {"palette": DEFAULT_TAG_PALETTE, "bindings": {}}),
+        (f"{DIR_SYSTEM}/monitor_pickups.json", {"pickups": []}),
         (f"{DIR_MAILBOX}/manifest.json", {"capsules": []}),
     ]:
         p = ws / rel
@@ -411,7 +428,7 @@ def init_workspace(
     data_csv = ws / DIR_HEALTH / "Health_Data.csv"
     if not data_csv.exists():
         data_csv.write_text(
-            "check_date,age_months,height_cm,height_percentile,weight_kg,weight_percentile,head_cm,notes\n",
+            "check_date,age_months,height_cm,height_percentile,weight_kg,weight_percentile,head_cm,bmi,vision,blood_routine,dental,dev_notes,notes\n",
             encoding="utf-8",
         )
     vac_md = ws / DIR_HEALTH / "Vaccine_Schedule.md"
@@ -426,7 +443,19 @@ def init_workspace(
     if not quotes_md.exists():
         quotes_md.write_text(f"# {baby_name} 童言金句语录集\n\n> 按时间倒序记录宝宝的每一次可爱发声。\n\n", encoding="utf-8")
 
-    return {"status": "OK", "workspace": str(ws), "profile": profile, "directories_created": len(dirs)}
+    exact_days = max(0, (dt.date.today() - dt.date.fromisoformat(birth_date)).days)
+    welcome_msg = (
+        f"建档完成啦！今天是 {baby_name} 来到世界的第 {exact_days} 天。"
+        "不用搬动任何旧照片，您可以直接开启只读《时光晴雨表与陪伴图鉴》，或随手把新素材放进待显影目录。"
+    )
+    return {
+        "status": "OK",
+        "workspace": str(ws),
+        "profile": profile,
+        "directories_created": len(dirs),
+        "age_exact_days": exact_days,
+        "welcome_message": welcome_msg,
+    }
 
 
 def check_mailbox_unlocks(ws: Path, today: dt.date) -> list[dict[str, Any]]:
@@ -434,9 +463,11 @@ def check_mailbox_unlocks(ws: Path, today: dt.date) -> list[dict[str, Any]]:
     due: list[dict[str, Any]] = []
     for cap in manifest.get("capsules", []):
         if cap.get("status") == "LOCKED":
-            udate = dt.date.fromisoformat(cap["unlock_date"])
-            if today >= udate:
-                due.append(cap)
+            udate_str = cap.get("unlock_date")
+            if udate_str:
+                udate = dt.date.fromisoformat(udate_str)
+                if today >= udate:
+                    due.append(cap)
     return due
 
 
@@ -476,12 +507,14 @@ def cmd_status(ws: Path, as_of: str | None) -> dict[str, Any]:
     batches = get_audit_batches(ws)
     active_batches = [b["batch_id"] for b in batches if b.get("status") == "COMMITTED"]
     age_info = calc_age_months(profile["birth_date"], today.isoformat())
+    exact_days = max(0, (today - dt.date.fromisoformat(profile["birth_date"])).days)
     return {
         "unlock_alerts": due,
         "baby_name": profile["baby_name"],
         "gender": profile["gender"],
         "birth_date": profile["birth_date"],
         "current_age": age_info["label"],
+        "age_exact_days": exact_days,
         "as_of": today.isoformat(),
         "inbox_pending_count": len(pending_files),
         "inbox_pending_files": pending_files,
@@ -508,6 +541,7 @@ def cmd_scan(ws: Path) -> dict[str, Any]:
             exif_date, exif_ts = parse_jpeg_exif_datetime(p)
         file_kind = (
             "image" if ext in (".jpg", ".jpeg", ".png", ".heic", ".webp", ".raw")
+            else "video" if ext in (".mp4", ".mov", ".m4v", ".mkv")
             else "audio" if ext in (".m4a", ".mp3", ".wav", ".aac")
             else "document" if ext in (".pdf", ".md", ".txt", ".doc", ".docx")
             else "other"
@@ -589,7 +623,7 @@ def cmd_plan(ws: Path, items_data: list[dict[str, Any]], as_of: str | None) -> d
             continue
 
         if category == "waste":
-            reason = raw.get("reason", "低画质/无关截图")
+            reason = raw.get("reason", "低画质/日常截图")
             dst = alloc_dst(ws / DIR_INBOX / DIR_REVIEW_SUB / DIR_WASTE_SUB / sanitize_filename(src_abs.name))
             planned_ops.append({
                 "index": idx,
@@ -598,7 +632,7 @@ def cmd_plan(ws: Path, items_data: list[dict[str, Any]], as_of: str | None) -> d
                 "dst_relpath": str(dst.relative_to(ws)),
                 "sha256": sha,
                 "write_index": False,
-                "summary": f"遵循零删除铁律，隔离疑似废片/杂图（原因：{reason}）",
+                "summary": f"遵循零删除铁律，移入待人工整理暂存区（原因：{reason}）",
                 "payload": {"reason": reason},
             })
             continue
@@ -610,6 +644,11 @@ def cmd_plan(ws: Path, items_data: list[dict[str, Any]], as_of: str | None) -> d
             h_cm = raw.get("height_cm")
             w_kg = raw.get("weight_kg")
             hc_cm = raw.get("head_circumference_cm")
+            bmi_val = round(float(w_kg) / ((float(h_cm) / 100.0) ** 2), 1) if (h_cm and w_kg and float(h_cm) > 0) else None
+            vision = raw.get("vision", "")
+            blood_routine = raw.get("blood_routine", "")
+            dental = raw.get("dental", "")
+            dev_notes = raw.get("dev_notes", "")
             h_eval = evaluate_metric(gender, "height_cm", age_info["months_float"], float(h_cm)) if h_cm is not None else None
             w_eval = evaluate_metric(gender, "weight_kg", age_info["months_float"], float(w_kg)) if w_kg is not None else None
             hc_eval = evaluate_metric(gender, "head_cm", age_info["months_float"], float(hc_cm)) if hc_cm is not None else None
@@ -632,6 +671,12 @@ def cmd_plan(ws: Path, items_data: list[dict[str, Any]], as_of: str | None) -> d
             if w_eval:
                 d_str = f"，较上次{delta_w:+.2f}kg" if delta_w is not None else ""
                 parts.append(f"体重{w_kg}kg({w_eval['band']}/约P{w_eval['approx_percentile']}{d_str})")
+            if bmi_val is not None:
+                parts.append(f"BMI {bmi_val}")
+            if vision:
+                parts.append(f"视力：{vision}")
+            if blood_routine:
+                parts.append(f"血常规：{blood_routine}")
             planned_ops.append({
                 "index": idx,
                 "category": "health_report",
@@ -648,6 +693,11 @@ def cmd_plan(ws: Path, items_data: list[dict[str, Any]], as_of: str | None) -> d
                     "height_cm": h_cm,
                     "weight_kg": w_kg,
                     "head_circumference_cm": hc_cm,
+                    "bmi": bmi_val,
+                    "vision": vision,
+                    "blood_routine": blood_routine,
+                    "dental": dental,
+                    "dev_notes": dev_notes,
                     "height_eval": h_eval,
                     "weight_eval": w_eval,
                     "head_eval": hc_eval,
@@ -703,7 +753,9 @@ def cmd_plan(ws: Path, items_data: list[dict[str, Any]], as_of: str | None) -> d
             else:
                 age_info = calc_age_months(birth, taken_date)
                 scene = sanitize_filename(raw.get("scene", "日常抓拍"))
-                dst_name = f"{taken_date}_{age_info['months_int']}月龄_{scene}_{sanitize_filename(src_abs.stem)}{ext}"
+                loc = sanitize_filename(raw.get("location", "")) if raw.get("location") else ""
+                loc_part = f"_{loc}" if loc else ""
+                dst_name = f"{taken_date}_{age_info['months_int']}月龄_{scene}{loc_part}_{sanitize_filename(src_abs.stem)}{ext}"
                 dst = alloc_dst(ws / DIR_TIMELINE / age_info["bucket"] / age_info["month_dir"] / dst_name)
                 planned_ops.append({
                     "index": idx,
@@ -712,14 +764,54 @@ def cmd_plan(ws: Path, items_data: list[dict[str, Any]], as_of: str | None) -> d
                     "dst_relpath": str(dst.relative_to(ws)),
                     "sha256": sha,
                     "write_index": True,
-                    "summary": f"分龄归档：{age_info['label']} · {scene}",
+                    "summary": f"分龄归档：{age_info['label']} · {scene}" + (f"（地点：{loc}）" if loc else ""),
                     "payload": {
                         "taken_date": taken_date,
                         "age_months_int": age_info["months_int"],
                         "scene": raw.get("scene", "日常抓拍"),
+                        "location": raw.get("location", ""),
+                        "milestone": raw.get("milestone", ""),
+                        "camera_model": raw.get("camera_model", ""),
+                        "companions": raw.get("companions", []),
+                        "tags": raw.get("tags", []),
+                        "visual_note": raw.get("visual_note", ""),
                         "bucket": age_info["bucket"],
                     },
                 })
+            continue
+
+        if category == "video":
+            shot_date = raw.get("shot_date") or raw.get("taken_date") or dt.date.fromtimestamp(src_abs.stat().st_mtime).isoformat()
+            age_info = calc_age_months(birth, shot_date)
+            scene = sanitize_filename(raw.get("scene", "日常动态"))
+            loc = sanitize_filename(raw.get("location", "")) if raw.get("location") else ""
+            loc_part = f"_{loc}" if loc else ""
+            dst_name = f"{shot_date}_{age_info['months_int']}月龄_{scene}{loc_part}_{sanitize_filename(src_abs.stem)}{ext}"
+            dst = alloc_dst(ws / DIR_TIMELINE / age_info["bucket"] / age_info["month_dir"] / dst_name)
+            dur = int(raw.get("duration_sec", 0))
+            res = raw.get("resolution", "1920x1080")
+            planned_ops.append({
+                "index": idx,
+                "category": "video",
+                "src_relpath": src_rel,
+                "dst_relpath": str(dst.relative_to(ws)),
+                "sha256": sha,
+                "write_index": True,
+                "summary": f"视频归档：{age_info['label']} · {scene}（{res}, {dur}s）",
+                "payload": {
+                    "shot_date": shot_date,
+                    "age_months_int": age_info["months_int"],
+                    "scene": raw.get("scene", "日常动态"),
+                    "location": raw.get("location", ""),
+                    "duration_sec": dur,
+                    "resolution": res,
+                    "camera_model": raw.get("camera_model", ""),
+                    "companions": raw.get("companions", []),
+                    "tags": raw.get("tags", []),
+                    "size_bytes": src_abs.stat().st_size,
+                    "bucket": age_info["bucket"],
+                },
+            })
             continue
 
         if category == "quote_audio":
@@ -765,15 +857,49 @@ def cmd_plan(ws: Path, items_data: list[dict[str, Any]], as_of: str | None) -> d
             continue
 
         if category == "time_capsule":
-            unlock_date = raw["unlock_date"]
-            if dt.date.fromisoformat(unlock_date) <= today:
-                raise ValueError(f"时光信箱解锁日期 {unlock_date} 必须晚于当前日期 {today.isoformat()}")
+            lock_type = raw.get("lock_type", "date")
+            if lock_type not in ("date", "event", "person", "combo"):
+                raise ValueError(f"不支持的时光信箱锁类型：{lock_type}")
+            unlock_date = raw.get("unlock_date")
+            unlock_event = raw.get("unlock_event", "")
+            sender = raw.get("sender", "爸爸妈妈")
+            recipient = raw.get("recipient", profile["baby_name"])
+            passphrase = raw.get("passphrase", "")
+            passphrase_hint = raw.get("passphrase_hint", "")
+
+            if lock_type in ("date", "combo"):
+                if not unlock_date:
+                    raise ValueError(f"{lock_type} 锁必须提供 unlock_date")
+                if dt.date.fromisoformat(unlock_date) <= today:
+                    raise ValueError(f"时光信箱解锁日期 {unlock_date} 必须晚于当前日期 {today.isoformat()}")
+            if lock_type in ("event", "combo") and not unlock_event:
+                raise ValueError(f"{lock_type} 锁必须提供 unlock_event（如：考上大学那天）")
+            if lock_type in ("person", "combo") and not passphrase:
+                raise ValueError(f"{lock_type} 锁必须提供 passphrase（身份暗号）")
+
             cap_seq = existing_cap_count + sum(1 for o in planned_ops if o["category"] == "time_capsule") + 1
             cap_id = f"CAP_{today.strftime('%Y%m%d')}_{cap_seq:03d}"
             title = raw.get("title", src_abs.stem)
-            occasion = raw.get("unlock_occasion", "未来开启")
+            occasion = raw.get("unlock_occasion") or unlock_event or unlock_date or "未来开启"
+            media_type = "video" if ext.lower() in (".mp4", ".mov", ".m4v") else ("photo" if ext.lower() in (".jpg", ".jpeg", ".png", ".heic") else "text")
             sealed_name = f"{today.isoformat()}_{sanitize_filename(title)}{ext}"
             dst = alloc_dst(ws / DIR_MAILBOX / DIR_SEALED / cap_id / sealed_name)
+            pass_hash = hashlib.sha256(passphrase.encode("utf-8")).hexdigest() if passphrase else ""
+            lock_desc = []
+            if unlock_date:
+                lock_desc.append(f"日期={unlock_date}")
+            if unlock_event:
+                lock_desc.append(f"事件={unlock_event}")
+            if lock_type in ("person", "combo"):
+                lock_desc.append(f"收信人={recipient}(需暗号)")
+            long_term_tip = ""
+            if unlock_date:
+                wait_days = (dt.date.fromisoformat(unlock_date) - today).days
+                if wait_days > 1825:
+                    long_term_tip = (
+                        f"【贴心硬件迁徙提示】此约定周期约 {round(wait_days / 365.25, 1)} 年（超过 5 年），"
+                        "电子硬盘通常 3~8 年换代；本珍藏盒采用原生原件存储，日后更换 NAS 时整箱拷贝 04_Time_Mailbox_时光信箱 目录即可永久可读。"
+                    )
             planned_ops.append({
                 "index": idx,
                 "category": "time_capsule",
@@ -781,13 +907,24 @@ def cmd_plan(ws: Path, items_data: list[dict[str, Any]], as_of: str | None) -> d
                 "dst_relpath": str(dst.relative_to(ws)),
                 "sha256": sha,
                 "write_index": True,
-                "summary": f"封存时光信箱 [{cap_id}]《{title}》，锁定至 {unlock_date}（{occasion}）",
+                "summary": (
+                    f"存入时光信箱珍藏盒 [{cap_id}]《{title}》[{lock_type}锁: {' / '.join(lock_desc)}]"
+                    + ("（含5年以上换机迁徙提示）" if long_term_tip else "")
+                ),
                 "payload": {
                     "id": cap_id,
                     "title": title,
+                    "media_type": media_type,
+                    "lock_type": lock_type,
                     "sealed_date": today.isoformat(),
                     "unlock_date": unlock_date,
+                    "unlock_event": unlock_event,
                     "unlock_occasion": occasion,
+                    "sender": sender,
+                    "recipient": recipient,
+                    "passphrase_sha256": pass_hash,
+                    "passphrase_hint": passphrase_hint,
+                    "long_term_hardware_tip": long_term_tip,
                     "public_filename": sealed_name,
                 },
             })
@@ -820,11 +957,19 @@ def _snapshot_targets(ws: Path, batch_id: str) -> Path:
         f"{DIR_HEALTH}/Vaccine_Schedule.md",
         f"{DIR_HEALTH}/Medical_Summary_Card.md",
         f"{DIR_MUSEUM}/Quotes_金句语录集.md",
+        f"{DIR_TIMELINE}/Visual_Diary_拾光手记.md",
+        f"{DIR_TIMELINE}/Video_Assets_视频资产台账.md",
+        f"{DIR_TIMELINE}/Memory_Health_时光晴雨表.md",
         f"{DIR_MAILBOX}/manifest.json",
         f"{DIR_SYSTEM}/health_records.json",
         f"{DIR_SYSTEM}/vaccines.json",
         f"{DIR_SYSTEM}/medical_events.json",
         f"{DIR_SYSTEM}/quotes.json",
+        f"{DIR_SYSTEM}/media_index.json",
+        f"{DIR_SYSTEM}/visual_diary.json",
+        f"{DIR_SYSTEM}/video_assets.json",
+        f"{DIR_SYSTEM}/tags.json",
+        f"{DIR_SYSTEM}/monitor_pickups.json",
     ]
     manifest: dict[str, Any] = {"batch_id": batch_id, "files": []}
     for rel in targets:
@@ -845,9 +990,9 @@ def _rewrite_health_files(ws: Path, profile: dict[str, Any], records: list[dict[
     lines = [
         f"# {profile['baby_name']} 发育健康主台账\n",
         f"- 性别：{gender_zh} | 出生日期：{profile['birth_date']} | 参照标准：WS/T 423-2022\n",
-        "## 历次体格发育测量记录\n",
-        "| 检查日期 | 月龄 | 身高(cm) | 身高百分位 | 体重(kg) | 体重百分位 | 头围(cm) | 备注 |",
-        "| :--- | :--- | :---: | :--- | :---: | :--- | :---: | :--- |",
+        "## 历次体格发育测量与专项筛查记录\n",
+        "| 检查日期 | 月龄 | 身高(cm) | 身高百分位 | 体重(kg) | 体重百分位 | 头围(cm) | BMI | 视力 | 血常规 | 口腔 | 备注 |",
+        "| :--- | :--- | :---: | :--- | :---: | :--- | :---: | :---: | :--- | :--- | :--- | :--- |",
     ]
     for r in records_sorted:
         h_str = f"{r['height_cm']}" if r.get("height_cm") is not None else "-"
@@ -855,14 +1000,18 @@ def _rewrite_health_files(ws: Path, profile: dict[str, Any], records: list[dict[
         w_str = f"{r['weight_kg']}" if r.get("weight_kg") is not None else "-"
         wp_str = f"{r['weight_band']} (约P{r['weight_p']})" if r.get("weight_band") else "-"
         hc_str = f"{r['head_circumference_cm']}" if r.get("head_circumference_cm") is not None else "-"
-        lines.append(f"| {r['check_date']} | {r['age_months']}月 | {h_str} | {hp_str} | {w_str} | {wp_str} | {hc_str} | {r.get('notes','')} |")
+        bmi_str = f"{r['bmi']}" if r.get("bmi") is not None else "-"
+        note_join = "；".join([x for x in [r.get("dev_notes", ""), r.get("notes", "")] if x])
+        lines.append(
+            f"| {r['check_date']} | {r['age_months']}月 | {h_str} | {hp_str} | {w_str} | {wp_str} | {hc_str} | {bmi_str} | {r.get('vision') or '-'} | {r.get('blood_routine') or '-'} | {r.get('dental') or '-'} | {note_join} |"
+        )
     lines.append(f"\n> {MEDICAL_DISCLAIMER}\n")
     (ws / DIR_HEALTH / "Health_Ledger.md").write_text("\n".join(lines), encoding="utf-8")
 
     csv_path = ws / DIR_HEALTH / "Health_Data.csv"
     with csv_path.open("w", encoding="utf-8", newline="") as fh:
         writer = csv.writer(fh)
-        writer.writerow(["check_date", "age_months", "height_cm", "height_percentile", "weight_kg", "weight_percentile", "head_cm", "notes"])
+        writer.writerow(["check_date", "age_months", "height_cm", "height_percentile", "weight_kg", "weight_percentile", "head_cm", "bmi", "vision", "blood_routine", "dental", "dev_notes", "notes"])
         for r in records_sorted:
             writer.writerow([
                 r["check_date"],
@@ -872,6 +1021,11 @@ def _rewrite_health_files(ws: Path, profile: dict[str, Any], records: list[dict[
                 "" if r.get("weight_kg") is None else r["weight_kg"],
                 "" if r.get("weight_p") is None else r["weight_p"],
                 "" if r.get("head_circumference_cm") is None else r["head_circumference_cm"],
+                "" if r.get("bmi") is None else r["bmi"],
+                r.get("vision", ""),
+                r.get("blood_routine", ""),
+                r.get("dental", ""),
+                r.get("dev_notes", ""),
                 r.get("notes", ""),
             ])
 
@@ -899,6 +1053,279 @@ def _rewrite_quotes_md(ws: Path, profile: dict[str, Any], quotes: list[dict[str,
             lines.append(f"- **场景**：{q['context']}")
         lines.append(f"- **音频归档**：`{q['audio_relpath']}`\n")
     (ws / DIR_MUSEUM / "Quotes_金句语录集.md").write_text("\n".join(lines), encoding="utf-8")
+
+
+def _rewrite_visual_diary_md(ws: Path, profile: dict[str, Any], entries: list[dict[str, Any]]) -> None:
+    lines = [
+        f"# {profile['baby_name']} 暖光拾光手记（6 维视觉日记与隐形文字）\n",
+        "> 记录每一帧高光背后的神态、动作、穿着、道具、环境与同框陪伴线索。\n",
+    ]
+    for e in sorted(entries, key=lambda x: x["date"], reverse=True):
+        lines.append(f"### {e['date']} · `{e['photo_relpath']}`\n")
+        lines.append(f"- **拾光手记**：{e['note']}")
+        dims = e.get("dimensions") or {}
+        dim_parts = [f"{k}={v}" for k, v in dims.items() if v]
+        if dim_parts:
+            lines.append(f"- **6 维线索**：{' | '.join(dim_parts)}")
+        if e.get("ocr_text"):
+            lines.append(f"- **画面隐形文字（OCR）**：{e['ocr_text']}")
+        lines.append("")
+    (ws / DIR_TIMELINE / "Visual_Diary_拾光手记.md").write_text("\n".join(lines), encoding="utf-8")
+
+
+def cmd_visual_diary(
+    ws: Path,
+    photo_path: str,
+    rec_date: str,
+    emotion: str = "",
+    action: str = "",
+    outfit: str = "",
+    obj: str = "",
+    environment: str = "",
+    ocr_text: str = "",
+    note: str = "",
+) -> dict[str, Any]:
+    profile = require_workspace(ws)
+    p_obj = Path(photo_path)
+    rel = str(p_obj.relative_to(ws)) if p_obj.is_absolute() and str(p_obj).startswith(str(ws)) else photo_path
+    dims = {
+        "情绪": emotion,
+        "动作": action,
+        "衣着季节": outfit,
+        "手持物品": obj,
+        "环境氛围": environment,
+    }
+    auto_note = note.strip() or " · ".join([v for v in [outfit, environment, action, emotion, f"拿着{obj}" if obj else ""] if v]) or "日常成长记录瞬间"
+    store_path = ws / DIR_SYSTEM / "visual_diary.json"
+    store = read_json(store_path, {"entries": []})
+    entry = {
+        "date": rec_date,
+        "photo_relpath": rel,
+        "note": auto_note,
+        "ocr_text": ocr_text,
+        "dimensions": dims,
+    }
+    store["entries"].append(entry)
+    write_json(store_path, store)
+    _rewrite_visual_diary_md(ws, profile, store["entries"])
+    return {"status": "OK", "entry": entry, "diary_md": str(ws / DIR_TIMELINE / "Visual_Diary_拾光手记.md")}
+
+
+def cmd_video_audit(ws: Path, as_of: str | None) -> dict[str, Any]:
+    profile = require_workspace(ws)
+    today = get_today(as_of)
+    videos = read_json(ws / DIR_SYSTEM / "video_assets.json", {"videos": []}).get("videos", [])
+    total_sec = sum(int(v.get("duration_sec", 0)) for v in videos)
+    res_counts: dict[str, int] = {}
+    tier_counts = {"fragment_short(<5s)": 0, "daily_highlight(5-120s)": 0, "documentary(>120s)": 0}
+    storyboard = []
+    for v in sorted(videos, key=lambda x: x["shot_date"]):
+        r = v.get("resolution", "unknown")
+        res_counts[r] = res_counts.get(r, 0) + 1
+        t = v.get("tier", "daily_highlight(5-120s)")
+        tier_counts[t] = tier_counts.get(t, 0) + 1
+        if t != "fragment_short(<5s)":
+            storyboard.append({
+                "date": v["shot_date"],
+                "scene": v["scene"],
+                "duration_sec": v["duration_sec"],
+                "resolution": r,
+                "path": v["relpath"],
+            })
+    lines = [
+        f"# {profile['baby_name']} 视频资产台账与剪辑分镜清单（{today.isoformat()}）\n",
+        f"- **视频总数**：{len(videos)} 条 | **累计记录时长**：{total_sec} 秒（约 {round(total_sec / 60.0, 1)} 分钟）",
+        f"- **分辨率分布**：{json.dumps(res_counts, ensure_ascii=False)}",
+        f"- **时长分层**：{json.dumps(tier_counts, ensure_ascii=False)}\n",
+        "## 推荐导入剪映分镜素材清单（已过滤 <5s 碎片候选）\n",
+        "| 序号 | 拍摄日期 | 场景 | 分辨率 | 时长(s) | 路径 |",
+        "| :---: | :--- | :--- | :---: | :---: | :--- |",
+    ]
+    for i, item in enumerate(storyboard, start=1):
+        lines.append(f"| {i} | {item['date']} | {item['scene']} | {item['resolution']} | {item['duration_sec']} | `{item['path']}` |")
+    if not storyboard:
+        lines.append("| - | - | 暂无入选分镜视频 | - | - | - |")
+    out_md = ws / DIR_TIMELINE / "Video_Assets_视频资产台账.md"
+    out_md.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return {
+        "video_count": len(videos),
+        "total_duration_sec": total_sec,
+        "resolution_distribution": res_counts,
+        "tier_distribution": tier_counts,
+        "storyboard_count": len(storyboard),
+        "storyboard": storyboard,
+        "ledger_md": str(out_md),
+    }
+
+
+def cmd_memory_checkup(ws: Path, year: str | None) -> dict[str, Any]:
+    profile = require_workspace(ws)
+    target_year = year or str(dt.date.today().year)
+    items = read_json(ws / DIR_SYSTEM / "media_index.json", {"items": []}).get("items", [])
+    monthly = {f"{target_year}-{m:02d}": 0 for m in range(1, 13)}
+    companions_rank: dict[str, int] = {}
+    cameras_rank: dict[str, int] = {}
+    for it in items:
+        d = it.get("date", "")
+        if d.startswith(f"{target_year}-") and len(d) >= 7:
+            ym = d[:7]
+            if ym in monthly:
+                monthly[ym] += 1
+        for comp in it.get("companions") or []:
+            companions_rank[comp] = companions_rank.get(comp, 0) + 1
+        cam = it.get("camera_model")
+        if cam:
+            cameras_rank[cam] = cameras_rank.get(cam, 0) + 1
+    missing_dir = ws / DIR_TIMELINE / DIR_MISSING_DATE
+    undated = sorted([p.name for p in missing_dir.iterdir() if p.is_file()]) if missing_dir.exists() else []
+    gap_months = [m for m, c in monthly.items() if c == 0]
+    lines = [
+        f"# {profile['baby_name']} {target_year} 年时光晴雨表与家庭陪伴图鉴\n",
+        f"- **待寻日期照片（待确认拍摄日）**：{len(undated)} 份 {undated if undated else ''}",
+        f"- **留白月份（温情补拍小提醒）**：{', '.join(gap_months) if gap_months else '全年 12 个月均有温暖记录'}\n",
+        "## 一、12 个月影像记录密度晴雨表\n",
+        "| 月份 | 记录数 | 密度条 |",
+        "| :---: | :---: | :--- |",
+    ]
+    for ym, cnt in monthly.items():
+        bar = "█" * min(cnt, 20) if cnt > 0 else "（留白）"
+        lines.append(f"| {ym} | {cnt} | {bar} |")
+    lines.extend(["", "## 二、家庭陪伴图鉴（同框频次统计）\n"])
+    if companions_rank:
+        for person, cnt in sorted(companions_rank.items(), key=lambda kv: kv[1], reverse=True):
+            lines.append(f"- **{person}**：同框 `{cnt}` 次")
+    else:
+        lines.append("- 暂无已标注同框人员记录。")
+    lines.extend(["", "## 三、镜头后的人（拍摄器材视角分布）\n"])
+    if cameras_rank:
+        for cam, cnt in sorted(cameras_rank.items(), key=lambda kv: kv[1], reverse=True):
+            lines.append(f"- **{cam}**：定格 `{cnt}` 次")
+    else:
+        lines.append("- 暂无 EXIF 相机型号统计。")
+    out_md = ws / DIR_TIMELINE / "Memory_Health_时光晴雨表.md"
+    out_md.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return {
+        "year": target_year,
+        "monthly_density": monthly,
+        "gap_months": gap_months,
+        "undated_count": len(undated),
+        "undated_files": undated,
+        "companions_ranking": companions_rank,
+        "camera_ranking": cameras_rank,
+        "report_md": str(out_md),
+    }
+
+
+def cmd_tag(ws: Path, action: str, tag_name: str | None = None, color: str | None = None, path: str | None = None) -> dict[str, Any]:
+    require_workspace(ws)
+    tags_path = ws / DIR_SYSTEM / "tags.json"
+    store = read_json(tags_path, {"palette": dict(DEFAULT_TAG_PALETTE), "bindings": {}})
+    if action == "list":
+        return {"palette": store["palette"], "bindings": store["bindings"]}
+    if action == "add":
+        if not tag_name:
+            raise ValueError("tag add 必须提供 --tag。")
+        if color:
+            store["palette"][tag_name] = color
+        elif tag_name not in store["palette"]:
+            store["palette"][tag_name] = "#6366F1"
+        if path:
+            p_obj = Path(path)
+            rel = str(p_obj.relative_to(ws)) if p_obj.is_absolute() and str(p_obj).startswith(str(ws)) else path
+            existing = store["bindings"].get(rel, [])
+            if tag_name not in existing:
+                existing.append(tag_name)
+            store["bindings"][rel] = existing
+        write_json(tags_path, store)
+        return {"status": "OK", "tag": tag_name, "color": store["palette"][tag_name], "bindings": store["bindings"]}
+    if action == "filter":
+        if not tag_name:
+            raise ValueError("tag filter 必须提供 --tag。")
+        matched = [p for p, tlist in store["bindings"].items() if tag_name in tlist]
+        return {"tag": tag_name, "color": store["palette"].get(tag_name), "count": len(matched), "files": sorted(matched)}
+    raise ValueError(f"不支持的 tag 动作：{action}")
+
+
+def cmd_fix_timestamp(ws: Path, src_relpath: str, fixed_date: str, scene: str = "寻回时光瞬间", confirm: bool = False) -> dict[str, Any]:
+    profile = require_workspace(ws)
+    src_abs = ws / src_relpath
+    if not src_abs.exists():
+        raise FileNotFoundError(f"待修复文件不存在：{src_abs}")
+    dt.date.fromisoformat(fixed_date)
+    age_info = calc_age_months(profile["birth_date"], fixed_date)
+    dst_name = f"{fixed_date}_{age_info['months_int']}月龄_{sanitize_filename(scene)}_{sanitize_filename(src_abs.stem)}{src_abs.suffix}"
+    dst_abs = resolve_collision(ws / DIR_TIMELINE / age_info["bucket"] / age_info["month_dir"] / dst_name)
+    if not confirm:
+        return {
+            "status": "AWAITING_CONFIRM",
+            "src_relpath": src_relpath,
+            "fixed_date": fixed_date,
+            "planned_dst": str(dst_abs.relative_to(ws)),
+            "message": "请家长核对建议日期后传入 --confirm 执行时间戳修复与归档。",
+        }
+    target_ts = dt.datetime.fromisoformat(f"{fixed_date}T12:00:00+08:00").timestamp()
+    os.utime(src_abs, (target_ts, target_ts))
+    dst_abs.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(src_abs), str(dst_abs))
+    actual_rel = str(dst_abs.relative_to(ws))
+    media_path = ws / DIR_SYSTEM / "media_index.json"
+    media_store = read_json(media_path, {"items": []})
+    media_store["items"].append({
+        "batch_id": "TIMESTAMP_RESCUE",
+        "media_type": "photo",
+        "date": fixed_date,
+        "scene": scene,
+        "location": "",
+        "milestone": "",
+        "camera_model": "",
+        "companions": [],
+        "relpath": actual_rel,
+    })
+    write_json(media_path, media_store)
+    return {"status": "TIMESTAMP_FIXED", "fixed_date": fixed_date, "dst_relpath": actual_rel}
+
+
+def cmd_monitor_pickup(
+    ws: Path,
+    src_relpath: str,
+    camera_location: str,
+    event_time: str,
+    subject: str,
+    summary: str,
+    confirm: bool = False,
+) -> dict[str, Any]:
+    require_workspace(ws)
+    src_abs = ws / src_relpath
+    if not src_abs.exists():
+        raise FileNotFoundError(f"监控高光文件不存在：{src_abs}")
+    date_part = event_time[:10]
+    dst_name = f"{date_part}_{sanitize_filename(camera_location)}_{sanitize_filename(subject)}_{sanitize_filename(src_abs.name)}"
+    dst_abs = resolve_collision(ws / DIR_TIMELINE / DIR_SURVEILLANCE_PICKUP / dst_name)
+    if not confirm:
+        return {
+            "status": "AWAITING_CONFIRM",
+            "camera_location": camera_location,
+            "event_time": event_time,
+            "subject": subject,
+            "planned_dst": str(dst_abs.relative_to(ws)),
+            "message": "请家长确认选中暖心抓拍片段后传入 --confirm 无损复制留念（原始存储保持不变）。",
+        }
+    dst_abs.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src_abs, dst_abs)
+    actual_rel = str(dst_abs.relative_to(ws))
+    store_path = ws / DIR_SYSTEM / "monitor_pickups.json"
+    store = read_json(store_path, {"pickups": []})
+    rec = {
+        "camera_location": camera_location,
+        "event_time": event_time,
+        "subject": subject,
+        "summary": summary,
+        "dst_relpath": actual_rel,
+    }
+    store["pickups"].append(rec)
+    write_json(store_path, store)
+    cmd_tag(ws, "add", tag_name="抓拍奇遇", path=actual_rel)
+    return {"status": "PICKED_UP", "pickup": rec}
 
 
 def cmd_commit(ws: Path, plan_id: str, confirm: bool, as_of: str | None) -> dict[str, Any]:
@@ -933,6 +1360,10 @@ def cmd_commit(ws: Path, plan_id: str, confirm: bool, as_of: str | None) -> dict
     health_store = read_json(ws / DIR_SYSTEM / "health_records.json", {"records": []})
     vac_store = read_json(ws / DIR_SYSTEM / "vaccines.json", {"records": []})
     quotes_store = read_json(ws / DIR_SYSTEM / "quotes.json", {"quotes": []})
+    media_store = read_json(ws / DIR_SYSTEM / "media_index.json", {"items": []})
+    video_store = read_json(ws / DIR_SYSTEM / "video_assets.json", {"videos": []})
+    tags_store = read_json(ws / DIR_SYSTEM / "tags.json", {"palette": DEFAULT_TAG_PALETTE, "bindings": {}})
+    diary_store = read_json(ws / DIR_SYSTEM / "visual_diary.json", {"entries": []})
     mailbox_path = ws / DIR_MAILBOX / "manifest.json"
     mailbox_store = read_json(mailbox_path, {"capsules": []})
 
@@ -940,6 +1371,10 @@ def cmd_commit(ws: Path, plan_id: str, confirm: bool, as_of: str | None) -> dict
     health_dirty = False
     vac_dirty = False
     quotes_dirty = False
+    media_dirty = False
+    video_dirty = False
+    tags_dirty = False
+    diary_dirty = False
     mailbox_dirty = False
 
     for op in plan["operations"]:
@@ -985,6 +1420,11 @@ def cmd_commit(ws: Path, plan_id: str, confirm: bool, as_of: str | None) -> dict
                 "weight_band": w_eval.get("band"),
                 "weight_p": w_eval.get("approx_percentile"),
                 "head_circumference_cm": p.get("head_circumference_cm"),
+                "bmi": p.get("bmi"),
+                "vision": p.get("vision", ""),
+                "blood_routine": p.get("blood_routine", ""),
+                "dental": p.get("dental", ""),
+                "dev_notes": p.get("dev_notes", ""),
                 "notes": p.get("notes", ""),
                 "raw_report_relpath": actual_dst_rel,
             })
@@ -1008,16 +1448,78 @@ def cmd_commit(ws: Path, plan_id: str, confirm: bool, as_of: str | None) -> dict
                 "context": p.get("context", ""),
                 "audio_relpath": actual_dst_rel,
             })
+        elif cat == "photo":
+            media_dirty = True
+            media_store["items"].append({
+                "batch_id": batch_id,
+                "media_type": "photo",
+                "date": p["taken_date"],
+                "scene": p.get("scene", ""),
+                "location": p.get("location", ""),
+                "milestone": p.get("milestone", ""),
+                "camera_model": p.get("camera_model", ""),
+                "companions": p.get("companions", []),
+                "relpath": actual_dst_rel,
+            })
+            if p.get("tags"):
+                tags_dirty = True
+                tags_store["bindings"][actual_dst_rel] = sorted(set(tags_store["bindings"].get(actual_dst_rel, []) + list(p["tags"])))
+            if p.get("visual_note"):
+                diary_dirty = True
+                diary_store["entries"].append({
+                    "date": p["taken_date"],
+                    "photo_relpath": actual_dst_rel,
+                    "note": p["visual_note"],
+                    "ocr_text": "",
+                    "dimensions": {},
+                })
+        elif cat == "video":
+            media_dirty = True
+            video_dirty = True
+            media_store["items"].append({
+                "batch_id": batch_id,
+                "media_type": "video",
+                "date": p["shot_date"],
+                "scene": p.get("scene", ""),
+                "location": p.get("location", ""),
+                "camera_model": p.get("camera_model", ""),
+                "companions": p.get("companions", []),
+                "relpath": actual_dst_rel,
+            })
+            dur = int(p.get("duration_sec", 0))
+            tier = "fragment_short(<5s)" if 0 < dur < 5 else ("documentary(>120s)" if dur > 120 else "daily_highlight(5-120s)")
+            video_store["videos"].append({
+                "batch_id": batch_id,
+                "shot_date": p["shot_date"],
+                "scene": p.get("scene", ""),
+                "duration_sec": dur,
+                "resolution": p.get("resolution", "1920x1080"),
+                "tier": tier,
+                "size_bytes": p.get("size_bytes", 0),
+                "camera_model": p.get("camera_model", ""),
+                "relpath": actual_dst_rel,
+            })
+            if p.get("tags"):
+                tags_dirty = True
+                tags_store["bindings"][actual_dst_rel] = sorted(set(tags_store["bindings"].get(actual_dst_rel, []) + list(p["tags"])))
         elif cat == "time_capsule":
             mailbox_dirty = True
             mailbox_store["capsules"].append({
                 "id": p["id"],
                 "title": p["title"],
+                "media_type": p.get("media_type", "text"),
+                "lock_type": p.get("lock_type", "date"),
                 "file_path": f"{DIR_MAILBOX}/{p['public_filename']}",
                 "sealed_vault_path": actual_dst_rel,
                 "sealed_date": p["sealed_date"],
-                "unlock_date": p["unlock_date"],
+                "unlock_date": p.get("unlock_date"),
+                "unlock_event": p.get("unlock_event", ""),
                 "unlock_occasion": p["unlock_occasion"],
+                "sender": p.get("sender", "爸爸妈妈"),
+                "recipient": p.get("recipient", profile["baby_name"]),
+                "passphrase_sha256": p.get("passphrase_sha256", ""),
+                "passphrase_hint": p.get("passphrase_hint", ""),
+                "long_term_hardware_tip": p.get("long_term_hardware_tip", ""),
                 "status": "LOCKED",
                 "batch_id": batch_id,
             })
@@ -1032,6 +1534,15 @@ def cmd_commit(ws: Path, plan_id: str, confirm: bool, as_of: str | None) -> dict
     if quotes_dirty:
         write_json(ws / DIR_SYSTEM / "quotes.json", quotes_store)
         _rewrite_quotes_md(ws, profile, quotes_store["quotes"])
+    if media_dirty:
+        write_json(ws / DIR_SYSTEM / "media_index.json", media_store)
+    if video_dirty:
+        write_json(ws / DIR_SYSTEM / "video_assets.json", video_store)
+    if tags_dirty:
+        write_json(ws / DIR_SYSTEM / "tags.json", tags_store)
+    if diary_dirty:
+        write_json(ws / DIR_SYSTEM / "visual_diary.json", diary_store)
+        _rewrite_visual_diary_md(ws, profile, diary_store["entries"])
     if mailbox_dirty:
         write_json(mailbox_path, mailbox_store)
 
@@ -1143,7 +1654,13 @@ def cmd_rollback(ws: Path, batch_id: str | None) -> dict[str, Any]:
 
 
 def cmd_health_event(
-    ws: Path, event_date: str, symptom: str, medication: str, note: str
+    ws: Path,
+    event_date: str,
+    symptom: str,
+    medication: str,
+    dosage: str = "",
+    allergy_reaction: str = "",
+    note: str = "",
 ) -> dict[str, Any]:
     require_workspace(ws)
     store_path = ws / DIR_SYSTEM / "medical_events.json"
@@ -1152,6 +1669,8 @@ def cmd_health_event(
         "event_date": event_date,
         "symptom": symptom,
         "medication": medication,
+        "dosage": dosage,
+        "allergy_reaction": allergy_reaction,
         "note": note,
         "recorded_at": now_iso(),
     }
@@ -1171,28 +1690,32 @@ def cmd_medical_card(ws: Path, as_of: str | None) -> dict[str, Any]:
     age_info = calc_age_months(profile["birth_date"], today.isoformat())
 
     lines = [
-        f"# 应急就医速查病历卡 —— {profile['baby_name']}",
+        f"# 宝宝安心健康小卡（体检与看诊速查摘要） —— {profile['baby_name']}",
         "",
         f"- **基本信息**：{'男' if profile['gender']=='male' else '女'} | 出生日期 `{profile['birth_date']}` | 当前年龄 `{age_info['label']}` | 生成日期 `{today.isoformat()}`",
-        f"- **已知过敏史**：{'、'.join(profile.get('allergies') or ['暂未发现'])}",
+        f"- **已知过敏情况**：{'、'.join(profile.get('allergies') or ['暂未发现'])}",
         "",
-        "## 近半年体格发育记录",
+        "## 近半年体格发育与专项筛查记录",
     ]
     if recent_h:
-        lines.append("| 日期 | 月龄 | 身高(cm) | 体重(kg) | 备注 |")
-        lines.append("| :--- | :---: | :---: | :---: | :--- |")
+        lines.append("| 日期 | 月龄 | 身高(cm) | 体重(kg) | BMI | 视力 | 血常规 | 口腔 | 备注 |")
+        lines.append("| :--- | :---: | :---: | :---: | :---: | :--- | :--- | :--- | :--- |")
         for r in recent_h[:5]:
-            lines.append(f"| {r['check_date']} | {r['age_months']}月 | {r.get('height_cm','-')} | {r.get('weight_kg','-')} | {r.get('notes','')} |")
+            lines.append(
+                f"| {r['check_date']} | {r['age_months']}月 | {r.get('height_cm','-')} | {r.get('weight_kg','-')} | {r.get('bmi','-')} | {r.get('vision') or '-'} | {r.get('blood_routine') or '-'} | {r.get('dental') or '-'} | {r.get('notes','')} |"
+            )
     else:
         lines.append("- 近 6 个月暂无体检台账记录。")
 
     lines.append("")
-    lines.append("## 最近 3 次异常体征 / 就医与用药记录")
+    lines.append("## 最近 3 次成长健康随记 / 用药剂量与过敏反应记录")
     if recent_e:
         for e in recent_e:
-            lines.append(f"- `{e['event_date']}` | 症状/指标：{e['symptom']} | 用药/处置：{e['medication']} | 备注：{e.get('note','')}")
+            dos = f"（剂量：{e['dosage']}）" if e.get("dosage") else ""
+            alg = f" | 过敏反应：{e['allergy_reaction']}" if e.get("allergy_reaction") else ""
+            lines.append(f"- `{e['event_date']}` | 体征与表现：{e['symptom']} | 用药与照护：{e['medication']}{dos}{alg} | 备注：{e.get('note','')}")
     else:
-        lines.append("- 暂无异常就医与用药记录。")
+        lines.append("- 暂无特别健康随记与用药记录。")
 
     lines.append("")
     lines.append(f"> {MEDICAL_DISCLAIMER}")
@@ -1241,42 +1764,99 @@ def cmd_vaccine_next(ws: Path, as_of: str | None) -> dict[str, Any]:
     }
 
 
-def cmd_compare_anniversary(ws: Path, mm_dd: str) -> dict[str, Any]:
+def cmd_compare_anniversary(ws: Path, mm_dd: str | None = None, location: str | None = None) -> dict[str, Any]:
+    if not mm_dd and not location:
+        raise ValueError("compare-anniversary 必须至少指定 --mm-dd 或 --location 之一。")
     profile = require_workspace(ws)
     timeline = ws / DIR_TIMELINE
     health = read_json(ws / DIR_SYSTEM / "health_records.json", {"records": []}).get("records", [])
     matches = []
-    pat = re.compile(rf"^(\d{{4}})-{re.escape(mm_dd)}_")
+    date_pat = re.compile(r"^(\d{4}-\d{2}-\d{2})_")
     for p in sorted(timeline.rglob("*")):
         if not p.is_file() or DIR_MISSING_DATE in p.parts:
             continue
-        m = pat.match(p.name)
-        if m:
-            yr = int(m.group(1))
-            date_str = f"{yr}-{mm_dd}"
-            age_info = calc_age_months(profile["birth_date"], date_str)
-            # 寻找最接近该日期的健康记录
-            nearest = None
-            if health:
-                nearest = min(
-                    health,
-                    key=lambda r: abs((dt.date.fromisoformat(r["check_date"]) - dt.date.fromisoformat(date_str)).days),
-                )
-            matches.append({
-                "year": yr,
-                "date": date_str,
-                "age_label": age_info["label"],
-                "photo_path": str(p),
-                "nearest_health": nearest,
-            })
+        m = date_pat.match(p.name)
+        if not m:
+            continue
+        date_str = m.group(1)
+        if mm_dd and date_str[5:] != mm_dd:
+            continue
+        if location and location not in p.name:
+            continue
+        yr = int(date_str[:4])
+        age_info = calc_age_months(profile["birth_date"], date_str)
+        nearest = None
+        if health:
+            nearest = min(
+                health,
+                key=lambda r: abs((dt.date.fromisoformat(r["check_date"]) - dt.date.fromisoformat(date_str)).days),
+            )
+        matches.append({
+            "year": yr,
+            "date": date_str,
+            "age_label": age_info["label"],
+            "photo_path": str(p),
+            "nearest_health": nearest,
+        })
     matches.sort(key=lambda x: x["date"])
+    crit = " · ".join([x for x in [f"每年 {mm_dd}" if mm_dd else "", f"地点：{location}" if location else ""] if x])
     return {
         "baby_name": profile["baby_name"],
         "mm_dd": mm_dd,
+        "location": location,
         "matched_years": len(matches),
         "timeline": matches,
-        "report_title": f"《岁岁显影对比报告（每年 {mm_dd}）》",
+        "report_title": f"《岁岁年年：跨时空对比画册清单（{crit}）》",
     }
+
+
+def cmd_quote_add(ws: Path, rec_date: str, transcript: str, context: str = "") -> dict[str, Any]:
+    profile = require_workspace(ws)
+    age_info = calc_age_months(profile["birth_date"], rec_date)
+    store_path = ws / DIR_SYSTEM / "quotes.json"
+    quotes_store = read_json(store_path, {"quotes": []})
+    entry = {
+        "batch_id": "MANUAL_TEXT",
+        "recorded_date": rec_date,
+        "age_label": age_info["label"],
+        "transcript": transcript.strip(),
+        "context": context,
+        "audio_relpath": "口述/文字直录（无音频原件）",
+    }
+    quotes_store["quotes"].append(entry)
+    write_json(store_path, quotes_store)
+    _rewrite_quotes_md(ws, profile, quotes_store["quotes"])
+    return {"status": "OK", "quote": entry, "quotes_md": str(ws / DIR_MUSEUM / "Quotes_金句语录集.md")}
+
+
+def cmd_art_exhibition(ws: Path) -> dict[str, Any]:
+    profile = require_workspace(ws)
+    art_dir = ws / DIR_MUSEUM / DIR_ARTWORKS
+    cert_dir = ws / DIR_MUSEUM / DIR_CERTS
+    arts = sorted([p for p in art_dir.iterdir() if p.is_file()]) if art_dir.exists() else []
+    certs = sorted([p for p in cert_dir.iterdir() if p.is_file()]) if cert_dir.exists() else []
+
+    lines = [
+        f"# {profile['baby_name']} 个人艺术成长展（数字展品索引）",
+        "",
+        "> 全部展品均无损保留原始拍摄图像，按创作日期与月龄编目。",
+        "",
+        f"## 一、涂鸦与手工作品（{len(arts)} 件）",
+    ]
+    for p in arts:
+        lines.append(f"- `{p.name}` · 路径：`{p.relative_to(ws)}`")
+    if not arts:
+        lines.append("- 暂无涂鸦或手工展品。")
+    lines.append("")
+    lines.append(f"## 二、荣誉奖状与证书（{len(certs)} 件）")
+    for p in certs:
+        lines.append(f"- `{p.name}` · 路径：`{p.relative_to(ws)}`")
+    if not certs:
+        lines.append("- 暂无奖状或证书。")
+
+    out_path = ws / DIR_MUSEUM / "Art_Exhibition_个人艺术成长展.md"
+    out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return {"exhibition_path": str(out_path), "artworks_count": len(arts), "certificates_count": len(certs)}
 
 
 def cmd_weekly_digest(ws: Path, days: int, as_of: str | None) -> dict[str, Any]:
@@ -1293,31 +1873,103 @@ def cmd_weekly_digest(ws: Path, days: int, as_of: str | None) -> dict[str, Any]:
         if m:
             pdate = dt.date.fromisoformat(m.group(1))
             if cutoff <= pdate <= today:
-                candidates.append({"date": m.group(1), "scene": m.group(3), "path": str(p)})
-    # 若严格 7 天不足 5 张，兜底取最新 9 张正片并说明
+                candidates.append({"date": m.group(1), "scene": m.group(3), "path": str(p), "caption": f"{m.group(1)} · {m.group(3)}"})
     selected = sorted(candidates, key=lambda x: x["date"], reverse=True)[:9]
     if len(selected) < 5:
         all_photos = []
         for p in sorted(timeline.rglob("*")):
-            if p.is_file() and DIR_MISSING_DATE not in p.parts and date_pat.match(p.name):
-                all_photos.append({"date": p.name[:10], "scene": date_pat.match(p.name).group(3), "path": str(p)})
+            if p.is_file() and DIR_MISSING_DATE not in p.parts:
+                m2 = date_pat.match(p.name)
+                if m2:
+                    all_photos.append({"date": m2.group(1), "scene": m2.group(3), "path": str(p), "caption": f"{m2.group(1)} · {m2.group(3)}"})
         selected = sorted(all_photos, key=lambda x: x["date"], reverse=True)[:9]
 
     age_info = calc_age_months(profile["birth_date"], today.isoformat())
-    scenes_txt = "、".join(dict.fromkeys(x["scene"] for x in selected)) or "日常点滴"
-    copy_text = (
-        f"爷爷奶奶外公外婆好！{profile['baby_name']}现在已经 {age_info['label']} 啦。"
-        f"这周我们记录了「{scenes_txt}」等 {len(selected)} 个精彩瞬间，快看看宝贝的新变化吧！"
+    health_recs = sorted(
+        read_json(ws / DIR_SYSTEM / "health_records.json", {"records": []}).get("records", []),
+        key=lambda r: r["check_date"],
     )
+    latest_h = health_recs[-1] if health_recs else None
+    prev_h = health_recs[-2] if len(health_recs) >= 2 else None
+    health_summary = "暂无最近体检记录"
+    height_snippet = ""
+    if latest_h:
+        h_part = f"身高 {latest_h['height_cm']}cm" if latest_h.get("height_cm") is not None else ""
+        w_part = f"体重 {latest_h['weight_kg']}kg" if latest_h.get("weight_kg") is not None else ""
+        dh = round(latest_h["height_cm"] - prev_h["height_cm"], 1) if (prev_h and latest_h.get("height_cm") and prev_h.get("height_cm")) else None
+        dh_str = f"（较上次 {dh:+.1f}cm）" if dh is not None else ""
+        health_summary = f"{latest_h['check_date']} 记录：{h_part}{dh_str} {w_part}".strip()
+        if latest_h.get("height_cm") is not None:
+            height_snippet = f"，最新身高 {latest_h['height_cm']}cm"
+
+    quotes = sorted(
+        read_json(ws / DIR_SYSTEM / "quotes.json", {"quotes": []}).get("quotes", []),
+        key=lambda q: q["recorded_date"],
+        reverse=True,
+    )
+    top_quotes = [q["transcript"] for q in quotes[:2]]
+    vac_info = cmd_vaccine_next(ws, today.isoformat())
+    next_vac = (vac_info.get("next_upcoming") or vac_info.get("next_recommended") or [None])[0]
+    vac_str = f"{next_vac['name']} {next_vac['dose']}（预计 {next_vac['estimated_date']}）" if next_vac else "近期暂无待安排免疫规划疫苗"
+
+    scenes_txt = "、".join(dict.fromkeys(x["scene"] for x in selected)) or "日常点滴"
+    quote_snippet = f" 最近金句：「{top_quotes[0]}」" if top_quotes else ""
+    short_msg = (
+        f"爷爷奶奶外公外婆好！{profile['baby_name']}现在 {age_info['label']}{height_snippet}。"
+        f"本周记录了「{scenes_txt}」等 {len(selected)} 张精彩瞬间！{quote_snippet}"
+    )
+    full_lines = [
+        f"# {profile['baby_name']} 每周成长简报（{today.isoformat()}）",
+        "",
+        f"1. **本周头条与月龄**：宝贝目前 `{age_info['label']}`，本周高光关键词：{scenes_txt}。",
+        f"2. **体格与疫苗动态**：{health_summary}；下一针免疫规划参考：{vac_str}。",
+        f"3. **本周童言金句**：{' / '.join(top_quotes) if top_quotes else '本周暂无新增金句'}。",
+        f"4. **精选高光照片（{len(selected)} 张）**：",
+    ]
+    for item in selected:
+        full_lines.append(f"   - `{item['caption']}` -> `{item['path']}`")
+    full_lines.extend(["", "5. **微信群直接转发文案**：", f"> {short_msg}"])
+
     return {
         "baby_name": profile["baby_name"],
         "selected_count": len(selected),
         "selected_photos": selected,
-        "family_message": copy_text,
+        "latest_health_summary": health_summary,
+        "top_quotes": top_quotes,
+        "next_vaccine": vac_str,
+        "family_message": short_msg,
+        "family_message_short": short_msg,
+        "family_message_full": "\n".join(full_lines),
     }
 
 
-def cmd_mailbox(ws: Path, action: str, query: str | None, cap_id: str | None, confirm: bool, as_of: str | None) -> dict[str, Any]:
+def _describe_capsule_lock(c: dict[str, Any], today: dt.date) -> tuple[bool, str]:
+    lock_type = c.get("lock_type", "date")
+    reasons = []
+    udate_str = c.get("unlock_date")
+    if lock_type in ("date", "combo") and udate_str:
+        udate = dt.date.fromisoformat(udate_str)
+        if today < udate:
+            reasons.append(f"距解锁日期 {udate_str} 还有 {(udate - today).days} 天")
+    if lock_type in ("event", "combo"):
+        reasons.append(f"需触发事件：{c.get('unlock_event', '未指定事件')}")
+    if lock_type in ("person", "combo"):
+        reasons.append(f"限收信人「{c.get('recipient', '')}」凭暗号开启")
+    can_auto_due = lock_type == "date" and bool(udate_str) and today >= dt.date.fromisoformat(udate_str)
+    return can_auto_due, "；".join(reasons) or "等待确认开启"
+
+
+def cmd_mailbox(
+    ws: Path,
+    action: str,
+    query: str | None,
+    cap_id: str | None,
+    confirm: bool,
+    as_of: str | None,
+    event_confirmed: bool = False,
+    recipient: str | None = None,
+    passphrase: str | None = None,
+) -> dict[str, Any]:
     require_workspace(ws)
     today = get_today(as_of)
     manifest_path = ws / DIR_MAILBOX / "manifest.json"
@@ -1329,23 +1981,44 @@ def cmd_mailbox(ws: Path, action: str, query: str | None, cap_id: str | None, co
         locked = [c for c in capsules if c["status"] == "LOCKED"]
         return {"as_of": today.isoformat(), "due_count": len(due), "due_capsules": due, "total_locked": len(locked)}
 
+    if action == "list":
+        listing = []
+        for c in capsules:
+            _, lock_note = _describe_capsule_lock(c, today)
+            listing.append({
+                "id": c["id"],
+                "title": c["title"],
+                "media_type": c.get("media_type", "text"),
+                "lock_type": c.get("lock_type", "date"),
+                "sender": c.get("sender", "爸爸妈妈"),
+                "recipient": c.get("recipient", ""),
+                "status": c["status"],
+                "unlock_rule": lock_note,
+                "content_masked": c["status"] == "LOCKED",
+            })
+        return {"as_of": today.isoformat(), "total": len(listing), "capsules": listing}
+
     if action == "search":
         q = (query or "").strip().lower()
         results = []
         for c in capsules:
-            hay = f"{c['title']} {c['unlock_occasion']} {c['unlock_date']}".lower()
+            hay = f"{c['title']} {c.get('unlock_occasion','')} {c.get('unlock_date') or ''} {c.get('unlock_event','')} {c.get('recipient','')}".lower()
             if not q or q in hay:
-                udate = dt.date.fromisoformat(c["unlock_date"])
-                if c["status"] == "LOCKED" and today < udate:
-                    days_left = (udate - today).days
+                can_auto_due, lock_note = _describe_capsule_lock(c, today)
+                if c["status"] == "LOCKED":
+                    days_left = (dt.date.fromisoformat(c["unlock_date"]) - today).days if c.get("unlock_date") else None
                     results.append({
                         "id": c["id"],
                         "title": c["title"],
+                        "lock_type": c.get("lock_type", "date"),
                         "status": "LOCKED",
-                        "unlock_date": c["unlock_date"],
+                        "unlock_date": c.get("unlock_date"),
+                        "unlock_event": c.get("unlock_event", ""),
+                        "recipient": c.get("recipient", ""),
                         "days_remaining": days_left,
+                        "ready_to_open": can_auto_due,
                         "content_masked": True,
-                        "message": f"有一封寄往 {udate.year} 年（{c['unlock_date']}）的信件《{c['title']}》静候开启（剩余 {days_left} 天），未到期前严格屏蔽正文。",
+                        "message": f"时光珍藏盒《{c['title']}》[{c.get('lock_type','date')}锁] 静候开启中（{lock_note}），开启前严格保密正文。",
                     })
                 else:
                     pub_path = ws / c["file_path"]
@@ -1354,11 +2027,12 @@ def cmd_mailbox(ws: Path, action: str, query: str | None, cap_id: str | None, co
                     results.append({
                         "id": c["id"],
                         "title": c["title"],
+                        "lock_type": c.get("lock_type", "date"),
                         "status": c["status"],
-                        "unlock_date": c["unlock_date"],
+                        "unlock_date": c.get("unlock_date"),
                         "content_masked": False,
-                        "ready_to_open": c["status"] == "LOCKED" and today >= udate,
-                        "preview": target.read_text(encoding="utf-8", errors="ignore")[:200] if (c["status"] == "UNLOCKED" and target.exists()) else "已到期，回复确认后即可正式开启阅读完整内容。",
+                        "ready_to_open": False,
+                        "preview": target.read_text(encoding="utf-8", errors="ignore")[:200] if target.exists() else "",
                     })
         return {"query": query, "as_of": today.isoformat(), "results": results}
 
@@ -1366,14 +2040,32 @@ def cmd_mailbox(ws: Path, action: str, query: str | None, cap_id: str | None, co
         cap = next((c for c in capsules if c["id"] == cap_id), None)
         if not cap:
             raise FileNotFoundError(f"未找到时光信箱胶囊：{cap_id}")
-        udate = dt.date.fromisoformat(cap["unlock_date"])
-        if today < udate:
-            days_left = (udate - today).days
+        ltype = cap.get("lock_type", "date")
+        udate_str = cap.get("unlock_date")
+        if ltype in ("date", "combo") and udate_str:
+            udate = dt.date.fromisoformat(udate_str)
+            if today < udate:
+                days_left = (udate - today).days
+                raise PermissionError(
+                    f"【严守日期约定】信件《{cap['title']}》约定于 {udate_str} 开启，距今仍有 {days_left} 天，暂不提前展示。"
+                )
+        if ltype in ("event", "combo") and not event_confirmed:
             raise PermissionError(
-                f"【时间锁硬拦截】信件《{cap['title']}》设定于 {cap['unlock_date']} 解锁，距今仍有 {days_left} 天，禁止提前读取。"
+                f"【严守事件约定】信件《{cap['title']}》绑定重要契机「{cap.get('unlock_event','')}」，请传入 --event-confirmed 确认契机已到来。"
             )
+        if ltype in ("person", "combo"):
+            expected_rec = cap.get("recipient", "")
+            if recipient != expected_rec:
+                raise PermissionError(
+                    f"【严守人物约定】本信件仅限收信人「{expected_rec}」开启，当前核验人「{recipient or '未提供'}」不匹配。"
+                )
+            p_hash = hashlib.sha256((passphrase or "").encode("utf-8")).hexdigest()
+            if p_hash != cap.get("passphrase_sha256", ""):
+                raise PermissionError(
+                    f"【严守暗号约定】身份暗号校验未通过（提示：{cap.get('passphrase_hint') or '无提示'}）。"
+                )
         if not confirm:
-            return {"status": "AWAITING_CONFIRM", "capsule": cap, "message": f"信件《{cap['title']}》已到期，请传入 --confirm 确认开启。"}
+            return {"status": "AWAITING_CONFIRM", "capsule": cap, "message": f"信件《{cap['title']}》已满足开启约定，请传入 --confirm 确认开启。"}
         vault_abs = ws / cap["sealed_vault_path"]
         pub_abs = resolve_collision(ws / cap["file_path"])
         if vault_abs.exists():
@@ -1383,8 +2075,14 @@ def cmd_mailbox(ws: Path, action: str, query: str | None, cap_id: str | None, co
         cap["status"] = "UNLOCKED"
         cap["unlocked_at"] = today.isoformat()
         write_json(manifest_path, manifest)
-        content = pub_abs.read_text(encoding="utf-8", errors="ignore") if pub_abs.exists() else ""
-        return {"status": "UNLOCKED", "capsule": cap, "file_path": str(pub_abs), "content": content}
+        content = pub_abs.read_text(encoding="utf-8", errors="ignore") if (pub_abs.exists() and cap.get("media_type", "text") == "text") else f"[媒体文件已移至明面目录：{pub_abs}]"
+        return {
+            "status": "UNLOCKED",
+            "capsule": cap,
+            "file_path": str(pub_abs),
+            "content": content,
+            "next_action_suggestion": "这封时光信件已经开启啦！要不要趁着此刻的心情，给明年今日的宝宝再存一封新信？（也可唤醒客厅成长放映厅放一首宝宝喜爱的歌）",
+        }
 
     raise ValueError(f"不支持的 mailbox 动作：{action}")
 
@@ -1432,27 +2130,77 @@ def build_parser() -> argparse.ArgumentParser:
     p_he.add_argument("--date", required=True)
     p_he.add_argument("--symptom", required=True)
     p_he.add_argument("--medication", required=True)
+    p_he.add_argument("--dosage", default="")
+    p_he.add_argument("--allergy-reaction", default="")
     p_he.add_argument("--note", default="")
 
-    p_mc = sub.add_parser("medical-card", help="生成应急就医速查病历卡")
+    p_mc = sub.add_parser("medical-card", help="生成宝宝安心健康小卡（体检与看诊速查摘要）")
     p_mc.add_argument("--as-of", default=None)
 
     p_vn = sub.add_parser("vaccine-next", help="计算下一针免疫规划疫苗与倒计时")
     p_vn.add_argument("--as-of", default=None)
 
-    p_ca = sub.add_parser("compare-anniversary", help="生成历年同日跨年对比报告")
-    p_ca.add_argument("--mm-dd", required=True, help="例如 11-28")
+    p_ca = sub.add_parser("compare-anniversary", help="生成历年同日或同地跨时空对比画册")
+    p_ca.add_argument("--mm-dd", default=None, help="例如 11-28")
+    p_ca.add_argument("--location", default=None, help="按地点筛选，例如 公园")
+
+    p_qa = sub.add_parser("quote-add", help="纯文字直录宝宝童言金句")
+    p_qa.add_argument("--date", required=True)
+    p_qa.add_argument("--transcript", required=True)
+    p_qa.add_argument("--context", default="")
+
+    sub.add_parser("art-exhibition", help="生成《个人艺术成长展》数字索引清单")
 
     p_wd = sub.add_parser("weekly-digest", help="策展长辈友好型每周成长简报")
     p_wd.add_argument("--days", type=int, default=7)
     p_wd.add_argument("--as-of", default=None)
 
-    p_mb = sub.add_parser("mailbox", help="时光信箱管理")
-    p_mb.add_argument("action", choices=["check", "search", "open"])
+    p_mb = sub.add_parser("mailbox", help="时光信箱管理（日期锁/事件锁/人物锁）")
+    p_mb.add_argument("action", choices=["check", "list", "search", "open"])
     p_mb.add_argument("--query", default=None)
     p_mb.add_argument("--id", default=None, dest="cap_id")
     p_mb.add_argument("--confirm", action="store_true")
+    p_mb.add_argument("--event-confirmed", action="store_true")
+    p_mb.add_argument("--recipient", default=None)
+    p_mb.add_argument("--passphrase", default=None)
     p_mb.add_argument("--as-of", default=None)
+
+    p_vd = sub.add_parser("visual-diary", help="记录照片 6 维暖光拾光手记与隐形 OCR 文字")
+    p_vd.add_argument("--photo-path", required=True)
+    p_vd.add_argument("--date", required=True)
+    p_vd.add_argument("--emotion", default="")
+    p_vd.add_argument("--action", default="")
+    p_vd.add_argument("--outfit", default="")
+    p_vd.add_argument("--object", default="")
+    p_vd.add_argument("--environment", default="")
+    p_vd.add_argument("--ocr-text", default="")
+    p_vd.add_argument("--note", default="")
+
+    p_va = sub.add_parser("video-audit", help="视频资产深潜体检与剪映分镜素材清单")
+    p_va.add_argument("--as-of", default=None)
+
+    p_mk = sub.add_parser("memory-checkup", help="12个月时光晴雨表、陪伴图鉴与镜头后的人")
+    p_mk.add_argument("--year", default=None)
+
+    p_tg = sub.add_parser("tag", help="6 色原生底片标签管理（add/list/filter）")
+    p_tg.add_argument("action", choices=["add", "list", "filter"])
+    p_tg.add_argument("--tag", default=None)
+    p_tg.add_argument("--color", default=None)
+    p_tg.add_argument("--path", default=None)
+
+    p_ft = sub.add_parser("fix-timestamp", help="审批修复微信待寻日期照片拍摄时间戳")
+    p_ft.add_argument("--src-relpath", required=True)
+    p_ft.add_argument("--date", required=True)
+    p_ft.add_argument("--scene", default="寻回时光瞬间")
+    p_ft.add_argument("--confirm", action="store_true")
+
+    p_mp = sub.add_parser("monitor-pickup", help="家长授权复制家用镜头暖心抓拍片段")
+    p_mp.add_argument("--src-relpath", required=True)
+    p_mp.add_argument("--camera-location", required=True)
+    p_mp.add_argument("--event-time", required=True)
+    p_mp.add_argument("--subject", required=True)
+    p_mp.add_argument("--summary", required=True)
+    p_mp.add_argument("--confirm", action="store_true")
 
     return p
 
@@ -1514,17 +2262,42 @@ def main() -> int:
             if args.head_cm is not None:
                 res["evaluations"]["head_cm"] = evaluate_metric(args.gender, "head_cm", args.age_months, args.head_cm)
         elif args.cmd == "health-event":
-            res = cmd_health_event(ws, args.date, args.symptom, args.medication, args.note)
+            res = cmd_health_event(ws, args.date, args.symptom, args.medication, args.dosage, args.allergy_reaction, args.note)
         elif args.cmd == "medical-card":
             res = cmd_medical_card(ws, args.as_of)
         elif args.cmd == "vaccine-next":
             res = cmd_vaccine_next(ws, args.as_of)
         elif args.cmd == "compare-anniversary":
-            res = cmd_compare_anniversary(ws, args.mm_dd)
+            res = cmd_compare_anniversary(ws, args.mm_dd, args.location)
+        elif args.cmd == "quote-add":
+            res = cmd_quote_add(ws, args.date, args.transcript, args.context)
+        elif args.cmd == "art-exhibition":
+            res = cmd_art_exhibition(ws)
         elif args.cmd == "weekly-digest":
             res = cmd_weekly_digest(ws, args.days, args.as_of)
         elif args.cmd == "mailbox":
-            res = cmd_mailbox(ws, args.action, args.query, args.cap_id, args.confirm, args.as_of)
+            res = cmd_mailbox(
+                ws, args.action, args.query, args.cap_id, args.confirm, args.as_of,
+                args.event_confirmed, args.recipient, args.passphrase,
+            )
+        elif args.cmd == "visual-diary":
+            res = cmd_visual_diary(
+                ws, args.photo_path, args.date, args.emotion, args.action, args.outfit,
+                args.object, args.environment, args.ocr_text, args.note,
+            )
+        elif args.cmd == "video-audit":
+            res = cmd_video_audit(ws, args.as_of)
+        elif args.cmd == "memory-checkup":
+            res = cmd_memory_checkup(ws, args.year)
+        elif args.cmd == "tag":
+            res = cmd_tag(ws, args.action, args.tag, args.color, args.path)
+        elif args.cmd == "fix-timestamp":
+            res = cmd_fix_timestamp(ws, args.src_relpath, args.date, args.scene, args.confirm)
+        elif args.cmd == "monitor-pickup":
+            res = cmd_monitor_pickup(
+                ws, args.src_relpath, args.camera_location, args.event_time,
+                args.subject, args.summary, args.confirm,
+            )
         else:
             raise ValueError(f"未知命令：{args.cmd}")
 

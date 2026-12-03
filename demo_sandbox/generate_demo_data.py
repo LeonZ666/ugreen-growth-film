@@ -51,7 +51,7 @@ def populate_sandbox(ws: Path) -> Path:
     # 3. 缺失 EXIF 的微信转存照片（测试 [时间待确认]）
     (inbox / "wx_camera_no_exif.jpg").write_bytes(build_jpeg_with_exif(None, b"NO_EXIF_WX"))
 
-    # 4. 模糊废片与外卖截图（测试零删除铁律 TC-08）
+    # 4. 模糊抓拍与日常截图暂存（测试零删除铁律 TC-08）
     (inbox / "blur_dark_pocket_shot.jpg").write_bytes(build_jpeg_with_exif(None, b"ALL_BLACK_BLURRY"))
     (inbox / "screenshot_takeout_order.png").write_bytes(b"\x89PNG\r\n\x1a\nFAKE_TAKEOUT_ORDER")
 
@@ -65,9 +65,9 @@ def populate_sandbox(ws: Path) -> Path:
     (inbox / "涂鸦_恐龙坐火车.jpg").write_bytes(build_jpeg_with_exif("2026:11:20 17:00:00", b"ARTWORK_DINO"))
     (inbox / "奖状_早教小画家.jpg").write_bytes(build_jpeg_with_exif("2026:11:25 14:30:00", b"CERT_PAINTER"))
 
-    # 7. 时光信箱信件（测试 TC-07）
+    # 7. 时光信箱信件（测试 TC-07：含“明年三岁今日”现实周期与十八岁成人礼珍藏）
     (inbox / "写给十八岁小满的信.md").write_text(
-        "# 亲爱的小满\n\n今天是你两岁生日，爸爸妈妈把你第一声叫妈妈和吹蜡烛的样子都存进了 NAS 暗房。"
+        "# 亲爱的小满\n\n今天是你两岁生日，爸爸妈妈把你第一声叫妈妈和吹蜡烛的样子都存进了 NAS 暖光拾光屋。"
         "等你十八岁拆开这封信时，愿你永远好奇、健康、自由。\n",
         encoding="utf-8",
     )
@@ -85,8 +85,8 @@ def populate_sandbox(ws: Path) -> Path:
         {"src_relpath": "00_Inbox_待显影/IMG_20261130_自己用勺吃饭.jpg", "category": "photo", "scene": "自主吃饭"},
         {"src_relpath": "00_Inbox_待显影/IMG_20261201_秋日银杏大道.jpg", "category": "photo", "scene": "银杏叶秋游"},
         {"src_relpath": "00_Inbox_待显影/wx_camera_no_exif.jpg", "category": "photo", "scene": "微信转存照"},
-        {"src_relpath": "00_Inbox_待显影/blur_dark_pocket_shot.jpg", "category": "waste", "reason": "口袋误触全黑模糊废片"},
-        {"src_relpath": "00_Inbox_待显影/screenshot_takeout_order.png", "category": "waste", "reason": "外卖订单无关截图"},
+        {"src_relpath": "00_Inbox_待显影/blur_dark_pocket_shot.jpg", "category": "waste", "reason": "口袋误触模糊抓拍"},
+        {"src_relpath": "00_Inbox_待显影/screenshot_takeout_order.png", "category": "waste", "reason": "外卖订单日常截图"},
         {"src_relpath": "00_Inbox_待显影/童言录音_星星掉进牛奶里.m4a", "category": "quote_audio", "recorded_date": "2026-11-22", "transcript": "爸爸你看，月亮和星星掉进我的热牛奶里游水啦！", "context": "晚间喝奶时望着窗外说"},
         {"src_relpath": "00_Inbox_待显影/涂鸦_恐龙坐火车.jpg", "category": "artwork", "created_date": "2026-11-20", "title": "绿色小恐龙坐火车"},
         {"src_relpath": "00_Inbox_待显影/奖状_早教小画家.jpg", "category": "certificate", "created_date": "2026-11-25", "title": "早教中心创意小画家奖状"},

@@ -44,7 +44,7 @@ def main() -> None:
     commit_res = run_cli(["commit", "--plan-id", plan_obj["plan_id"], "--confirm", "--as-of", "2026-12-03"])
     print(f"阶段 B 提交成功：Batch_ID = {commit_res['batch_id']} | 移动归档 {commit_res['moved_count']} 个文件")
 
-    print("\n========== 第三幕：跨年对比 · 病历卡 · 长辈周报 · 时光信箱 ==========")
+    print("\n========== 第三幕：跨年对比 · 安心健康小卡 · 长辈周报 · 时光信箱 ==========")
     ann = run_cli(["compare-anniversary", "--mm-dd", "11-28"])
     print(f"{ann['report_title']} 匹配 {ann['matched_years']} 个年份：")
     for row in ann["timeline"]:
@@ -53,7 +53,7 @@ def main() -> None:
 
     run_cli(["health-event", "--date", "2026-11-30", "--symptom", "低烧 38.2℃", "--medication", "温水物理降温，多饮水", "--note", "次日恢复正常"])
     card = run_cli(["medical-card", "--as-of", "2026-12-03"])
-    print(f"已生成应急就医病历卡：{card['card_path']}")
+    print(f"已生成宝宝安心健康小卡：{card['card_path']}")
 
     digest = run_cli(["weekly-digest", "--days", "7", "--as-of", "2026-12-03"])
     print(f"长辈成长周报精选 {digest['selected_count']} 张照片：\n  文案：{digest['family_message']}")
