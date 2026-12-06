@@ -578,13 +578,19 @@ def cmd_plan(ws: Path, items_data: list[dict[str, Any]], as_of: str | None) -> d
     gender = profile["gender"]
     cache = read_json(ws / DIR_SYSTEM / "index_cache.json", {"files": {}}).get("files", {})
     manifest = read_json(ws / DIR_MAILBOX / "manifest.json", {"capsules": []})
-    existing_cap_count = len(manifest.get("capsules", []))
+    capsule_prefix = f"CAP_{today.strftime('%Y%m%d')}_"
+    existing_cap_count = max(
+        (int(c["id"].removeprefix(capsule_prefix)) for c in manifest.get("capsules", [])
+         if c["id"].startswith(capsule_prefix)),
+        default=0,
+    )
 
-    plan_id = f"PLAN_{dt.datetime.now().strftime('%Y%m%d_%H%M%S')}"
+    plan_id = f"PLAN_{dt.datetime.now().strftime('%Y%m%d_%H%M%S_%f')}"
     planned_ops: list[dict[str, Any]] = []
     blocked_items: list[dict[str, Any]] = []
     skipped_duplicates: list[str] = []
     used_targets: set[Path] = set()
+    used_sources: set[Path] = set()
 
     def alloc_dst(candidate: Path) -> Path:
         res = resolve_collision(candidate)
@@ -602,6 +608,10 @@ def cmd_plan(ws: Path, items_data: list[dict[str, Any]], as_of: str | None) -> d
         src_abs = ws / src_rel
         if not src_abs.exists():
             raise FileNotFoundError(f"待处理源文件不存在：{src_abs}")
+        source = src_abs.resolve()
+        if source in used_sources:
+            raise ValueError(f"计划中重复列出了源文件：{src_rel}")
+        used_sources.add(source)
         sha = compute_sha256(src_abs)
         ext = src_abs.suffix
         category = raw.get("category", "photo")
@@ -948,28 +958,26 @@ def cmd_plan(ws: Path, items_data: list[dict[str, Any]], as_of: str | None) -> d
     return plan
 
 
-def _snapshot_targets(ws: Path, batch_id: str) -> Path:
+def _snapshot_targets(ws: Path, batch_id: str, plan_id: str) -> Path:
     snap_dir = ws / DIR_SYSTEM / "snapshots" / batch_id
     snap_dir.mkdir(parents=True, exist_ok=True)
     targets = [
+        f"{DIR_SYSTEM}/index_cache.json",
+        f"{DIR_SYSTEM}/pending_plan.json",
+        f"{DIR_SYSTEM}/plans/{plan_id}.json",
         f"{DIR_HEALTH}/Health_Ledger.md",
         f"{DIR_HEALTH}/Health_Data.csv",
         f"{DIR_HEALTH}/Vaccine_Schedule.md",
-        f"{DIR_HEALTH}/Medical_Summary_Card.md",
         f"{DIR_MUSEUM}/Quotes_金句语录集.md",
         f"{DIR_TIMELINE}/Visual_Diary_拾光手记.md",
-        f"{DIR_TIMELINE}/Video_Assets_视频资产台账.md",
-        f"{DIR_TIMELINE}/Memory_Health_时光晴雨表.md",
         f"{DIR_MAILBOX}/manifest.json",
         f"{DIR_SYSTEM}/health_records.json",
         f"{DIR_SYSTEM}/vaccines.json",
-        f"{DIR_SYSTEM}/medical_events.json",
         f"{DIR_SYSTEM}/quotes.json",
         f"{DIR_SYSTEM}/media_index.json",
         f"{DIR_SYSTEM}/visual_diary.json",
         f"{DIR_SYSTEM}/video_assets.json",
         f"{DIR_SYSTEM}/tags.json",
-        f"{DIR_SYSTEM}/monitor_pickups.json",
     ]
     manifest: dict[str, Any] = {"batch_id": batch_id, "files": []}
     for rel in targets:
@@ -1343,18 +1351,64 @@ def cmd_commit(ws: Path, plan_id: str, confirm: bool, as_of: str | None) -> dict
     if plan.get("blocked_items"):
         raise ValueError("计划中存在 [请人工核对数值] 的低置信度条目，请核对修正并重新生成计划后再执行。")
 
-    # 防漂移校验
+    # 防漂移校验（也校验旧版本已保存的计划）
+    sources: set[Path] = set()
     for op in plan["operations"]:
         src_abs = ws / op["src_relpath"]
         if not src_abs.exists():
             raise FileNotFoundError(f"源文件在等待确认期间已移走或缺失：{src_abs}")
+        source = src_abs.resolve()
+        if source in sources:
+            raise ValueError(f"计划中重复列出了源文件：{op['src_relpath']}")
+        sources.add(source)
         cur_sha = compute_sha256(src_abs)
         if cur_sha != op["sha256"]:
             raise ValueError(f"源文件哈希发生变化（防漂移拦截）：{op['src_relpath']}")
 
-    batch_id = f"BATCH_{dt.datetime.now().strftime('%Y%m%d_%H%M%S_%f')[:20]}"
-    _snapshot_targets(ws, batch_id)
+    batch_id = f"BATCH_{dt.datetime.now().strftime('%Y%m%d_%H%M%S_%f')}"
+    snapshot = _snapshot_targets(ws, batch_id, plan_id)
 
+    committed_ops: list[dict[str, Any]] = []
+    try:
+        _apply_commit(ws, profile, plan, batch_id, as_of, committed_ops)
+    except (Exception, KeyboardInterrupt):
+        for op in reversed(committed_ops):
+            source = Path(op["src_path"])
+            destination = Path(op["dst_path"])
+            if source.exists() or not destination.exists():
+                raise RuntimeError(f"提交恢复遇到路径冲突，批次 {batch_id}，请检查 {destination}")
+            shutil.move(str(destination), str(source))
+        _restore_failed_commit(ws, snapshot)
+        raise
+
+    return {
+        "status": "COMMITTED",
+        "batch_id": batch_id,
+        "plan_id": plan_id,
+        "moved_count": len(committed_ops),
+        "snapshot_dir": f"{DIR_SYSTEM}/snapshots/{batch_id}",
+    }
+
+
+def _restore_failed_commit(ws: Path, snapshot: Path) -> None:
+    manifest = read_json(snapshot / "snapshot_manifest.json", {"files": []})
+    for item in manifest["files"]:
+        path = ws / item["relpath"]
+        if item["existed"]:
+            backup = snapshot / item["backup_name"]
+            if not path.exists() or path.read_bytes() != backup.read_bytes():
+                shutil.copy2(backup, path)
+        elif path.exists():
+            saved = snapshot / item["relpath"].replace("/", "__")
+            shutil.move(str(path), str(saved))
+
+
+def _apply_commit(
+    ws: Path, profile: dict[str, Any], plan: dict[str, Any], batch_id: str,
+    as_of: str | None, committed_ops: list[dict[str, Any]],
+) -> None:
+    plan_id = plan["plan_id"]
+    plan_path = ws / DIR_SYSTEM / "pending_plan.json"
     cache_path = ws / DIR_SYSTEM / "index_cache.json"
     cache = read_json(cache_path, {"files": {}})
     health_store = read_json(ws / DIR_SYSTEM / "health_records.json", {"records": []})
@@ -1367,7 +1421,6 @@ def cmd_commit(ws: Path, plan_id: str, confirm: bool, as_of: str | None) -> dict
     mailbox_path = ws / DIR_MAILBOX / "manifest.json"
     mailbox_store = read_json(mailbox_path, {"capsules": []})
 
-    committed_ops: list[dict[str, Any]] = []
     health_dirty = False
     vac_dirty = False
     quotes_dirty = False
@@ -1432,6 +1485,7 @@ def cmd_commit(ws: Path, plan_id: str, confirm: bool, as_of: str | None) -> dict
             vac_dirty = True
             vac_store["records"].append({
                 "batch_id": batch_id,
+                "raw_report_relpath": actual_dst_rel,
                 "vaccinated_date": p["vaccinated_date"],
                 "vaccine_name": p["vaccine_name"],
                 "dose": p["dose"],
@@ -1467,6 +1521,7 @@ def cmd_commit(ws: Path, plan_id: str, confirm: bool, as_of: str | None) -> dict
             if p.get("visual_note"):
                 diary_dirty = True
                 diary_store["entries"].append({
+                    "batch_id": batch_id,
                     "date": p["taken_date"],
                     "photo_relpath": actual_dst_rel,
                     "note": p["visual_note"],
@@ -1564,17 +1619,9 @@ def cmd_commit(ws: Path, plan_id: str, confirm: bool, as_of: str | None) -> dict
     with (ws / DIR_SYSTEM / "operation_audit.log").open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(audit_entry, ensure_ascii=False) + "\n")
 
-    return {
-        "status": "COMMITTED",
-        "batch_id": batch_id,
-        "plan_id": plan_id,
-        "moved_count": len(committed_ops),
-        "snapshot_dir": f"{DIR_SYSTEM}/snapshots/{batch_id}",
-    }
-
 
 def cmd_rollback(ws: Path, batch_id: str | None) -> dict[str, Any]:
-    require_workspace(ws)
+    profile = require_workspace(ws)
     batches = get_audit_batches(ws)
     committed = [b for b in batches if b.get("status") == "COMMITTED"]
     if not committed:
@@ -1584,7 +1631,7 @@ def cmd_rollback(ws: Path, batch_id: str | None) -> dict[str, Any]:
         raise ValueError(f"未找到状态为 COMMITTED 的批次：{batch_id}")
 
     t_bid = target["batch_id"]
-    restored: list[str] = []
+    restored_ops: list[dict[str, Any]] = []
     conflicts: list[dict[str, str]] = []
 
     for op in reversed(target.get("operations", [])):
@@ -1602,33 +1649,21 @@ def cmd_rollback(ws: Path, batch_id: str | None) -> dict[str, Any]:
             continue
         src_abs.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(dst_abs), str(src_abs))
-        restored.append(op["src_relpath"])
+        restored_ops.append(op)
 
-    # 恢复台账快照（遵循零删除：批次新建而此前不存在的台账移入 rolled_back_artifacts）
-    snap_dir = ws / DIR_SYSTEM / "snapshots" / t_bid
-    snap_manifest = read_json(snap_dir / "snapshot_manifest.json", {"files": []})
-    rb_art_dir = ws / DIR_SYSTEM / "rolled_back_artifacts" / t_bid
-    rb_art_dir.mkdir(parents=True, exist_ok=True)
-    ledgers_restored = 0
-    for item in snap_manifest.get("files", []):
-        target_file = ws / item["relpath"]
-        if item["existed"]:
-            bak = snap_dir / item["backup_name"]
-            if bak.exists():
-                target_file.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(bak, target_file)
-                ledgers_restored += 1
-        elif target_file.exists():
-            shutil.move(str(target_file), str(resolve_collision(rb_art_dir / target_file.name)))
-            ledgers_restored += 1
+    restored_paths = {op["dst_relpath"] for op in restored_ops}
+    ledgers_restored = _rollback_ledgers(ws, profile, target, restored_paths)
 
-    # 清理本批次写入的 SHA256 缓存
     cache_path = ws / DIR_SYSTEM / "index_cache.json"
     cache = read_json(cache_path, {"files": {}})
-    removed_hashes = [h for h, meta in cache["files"].items() if meta.get("batch_id") == t_bid]
-    for h in removed_hashes:
-        del cache["files"][h]
-    write_json(cache_path, cache)
+    removed_hashes = [
+        key for key, meta in cache["files"].items()
+        if meta.get("batch_id") == t_bid and meta.get("dst_relpath") in restored_paths
+    ]
+    if removed_hashes:
+        for key in removed_hashes:
+            del cache["files"][key]
+        write_json(cache_path, cache)
 
     rb_entry = {
         "event": "ROLLBACK",
@@ -1636,7 +1671,7 @@ def cmd_rollback(ws: Path, batch_id: str | None) -> dict[str, Any]:
         "target_batch_id": t_bid,
         "timestamp": now_iso(),
         "status": "ROLLED_BACK",
-        "restored_count": len(restored),
+        "restored_count": len(restored_ops),
         "conflicts": conflicts,
     }
     with (ws / DIR_SYSTEM / "operation_audit.log").open("a", encoding="utf-8") as fh:
@@ -1645,12 +1680,92 @@ def cmd_rollback(ws: Path, batch_id: str | None) -> dict[str, Any]:
     return {
         "status": "ROLLED_BACK" if not conflicts else "ROLLED_BACK_WITH_CONFLICTS",
         "target_batch_id": t_bid,
-        "restored_count": len(restored),
-        "restored_files": restored,
+        "restored_count": len(restored_ops),
+        "restored_files": [op["src_relpath"] for op in restored_ops],
         "ledgers_restored": ledgers_restored,
         "removed_hash_count": len(removed_hashes),
         "conflicts": conflicts,
     }
+
+
+def _rollback_ledgers(
+    ws: Path, profile: dict[str, Any], batch: dict[str, Any], restored_paths: set[str],
+) -> int:
+    batch_id = batch["batch_id"]
+    specs = [
+        (f"{DIR_SYSTEM}/health_records.json", "records", "raw_report_relpath", _rewrite_health_files),
+        (f"{DIR_SYSTEM}/vaccines.json", "records", "raw_report_relpath", _rewrite_vaccine_md),
+        (f"{DIR_SYSTEM}/quotes.json", "quotes", "audio_relpath", _rewrite_quotes_md),
+        (f"{DIR_SYSTEM}/media_index.json", "items", "relpath", None),
+        (f"{DIR_SYSTEM}/video_assets.json", "videos", "relpath", None),
+        (f"{DIR_SYSTEM}/visual_diary.json", "entries", "photo_relpath", _rewrite_visual_diary_md),
+        (f"{DIR_MAILBOX}/manifest.json", "capsules", "sealed_vault_path", None),
+    ]
+    system = ws / DIR_SYSTEM
+    plan = read_json(system / "plans" / f"{batch['plan_id']}.json", {})
+    plan_ops = plan.get("operations", [])
+    snapshot = system / "snapshots" / batch_id
+    old_tags = read_json(snapshot / f"{DIR_SYSTEM}__tags.json", {}).get("bindings", {})
+    legacy_diary = []
+    added_tags = {}
+    for operation, planned in zip(batch["operations"], plan_ops):
+        relpath = operation["dst_relpath"]
+        if relpath not in restored_paths:
+            continue
+        payload = planned.get("payload", {})
+        if payload.get("tags"):
+            added_tags[relpath] = set(payload["tags"]) - set(old_tags.get(relpath, []))
+        if payload.get("visual_note"):
+            legacy_diary.append({
+                "date": payload["taken_date"], "photo_relpath": relpath,
+                "note": payload["visual_note"], "ocr_text": "", "dimensions": {},
+            })
+
+    vaccine_paths = iter(
+        op["dst_relpath"] for op in batch["operations"] if op["category"] == "vaccine"
+    )
+    changed = 0
+    for relpath, key, path_key, rewrite in specs:
+        path = ws / relpath
+        store = read_json(path, {key: []})
+        remaining = []
+        for row in store[key]:
+            if row.get("batch_id") == batch_id:
+                row_path = row.get(path_key)
+                if rewrite is _rewrite_vaccine_md:
+                    # Older vaccine records were appended in operation order without a path.
+                    vaccine_path = next(vaccine_paths, None)
+                    row_path = row_path or vaccine_path
+                if row_path in restored_paths:
+                    continue
+            if rewrite is _rewrite_visual_diary_md and row in legacy_diary:
+                legacy_diary.remove(row)
+                continue
+            remaining.append(row)
+        if remaining != store[key]:
+            store[key] = remaining
+            write_json(path, store)
+            if rewrite:
+                rewrite(ws, profile, remaining)
+            changed += 1
+
+    tags_path = system / "tags.json"
+    tags = read_json(tags_path, {"palette": DEFAULT_TAG_PALETTE, "bindings": {}})
+    bindings = tags["bindings"]
+    tags_changed = False
+    for relpath, added in added_tags.items():
+        previous = bindings.get(relpath, [])
+        remaining = [tag for tag in previous if tag not in added]
+        if remaining != previous:
+            if remaining:
+                bindings[relpath] = remaining
+            else:
+                bindings.pop(relpath)
+            tags_changed = True
+    if tags_changed:
+        write_json(tags_path, tags)
+        changed += 1
+    return changed
 
 
 def cmd_health_event(
@@ -2066,16 +2181,22 @@ def cmd_mailbox(
                 )
         if not confirm:
             return {"status": "AWAITING_CONFIRM", "capsule": cap, "message": f"信件《{cap['title']}》已满足开启约定，请传入 --confirm 确认开启。"}
-        vault_abs = ws / cap["sealed_vault_path"]
-        pub_abs = resolve_collision(ws / cap["file_path"])
-        if vault_abs.exists():
+        pub_abs = ws / cap["file_path"]
+        if cap["status"] == "UNLOCKED":
+            if not pub_abs.is_file():
+                raise FileNotFoundError(f"已开启信件的公开文件缺失：{pub_abs}")
+        else:
+            vault_abs = ws / cap["sealed_vault_path"]
+            if not vault_abs.is_file():
+                raise FileNotFoundError(f"信件原件缺失：{vault_abs}")
+            pub_abs = resolve_collision(pub_abs)
             pub_abs.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(vault_abs), str(pub_abs))
             cap["file_path"] = str(pub_abs.relative_to(ws))
-        cap["status"] = "UNLOCKED"
-        cap["unlocked_at"] = today.isoformat()
-        write_json(manifest_path, manifest)
-        content = pub_abs.read_text(encoding="utf-8", errors="ignore") if (pub_abs.exists() and cap.get("media_type", "text") == "text") else f"[媒体文件已移至明面目录：{pub_abs}]"
+            cap["status"] = "UNLOCKED"
+            cap["unlocked_at"] = today.isoformat()
+            write_json(manifest_path, manifest)
+        content = pub_abs.read_text(encoding="utf-8", errors="ignore") if cap.get("media_type", "text") == "text" else f"[媒体文件已移至明面目录：{pub_abs}]"
         return {
             "status": "UNLOCKED",
             "capsule": cap,

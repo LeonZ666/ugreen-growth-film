@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 SKILL_DIR = ROOT / "growth-film"
@@ -178,6 +179,10 @@ class GrowthFilmTestCase(unittest.TestCase):
         self.assertIn("第一声叫妈妈", opened["content"])
         self.assertIn("明年今日", opened["next_action_suggestion"])
         self.assertTrue(Path(opened["file_path"]).exists())
+        reopened = self.cli("mailbox", "open", "--id", cap_id, "--confirm", "--as-of", "2042-11-29")
+        self.assertEqual(reopened["file_path"], opened["file_path"])
+        self.assertEqual(reopened["content"], opened["content"])
+        self.assertEqual(reopened["capsule"]["unlocked_at"], opened["capsule"]["unlocked_at"])
 
     def test_tc08_zero_deletion_waste_quarantine(self) -> None:
         """TC-08：零删除铁律——模糊抓拍与日常截图只移入待人工整理暂存区，绝不物理删除。"""
@@ -227,6 +232,75 @@ class GrowthFilmTestCase(unittest.TestCase):
         self.assertEqual(rb2["status"], "ROLLED_BACK_WITH_CONFLICTS")
         self.assertEqual(len(rb2["conflicts"]), 1)
         self.assertEqual(moved_photo.read_bytes(), b"USER_EDITED_CONTENT")
+        media = json.loads((self.ws / ".skill_system" / "media_index.json").read_text(encoding="utf-8"))
+        self.assertEqual([row["relpath"] for row in media["items"]], [str(moved_photo.relative_to(self.ws))])
+
+    def test_plan_rejects_repeated_source(self) -> None:
+        self._init_default()
+        source = self.ws / "00_Inbox_待显影" / "same.png"
+        source.write_bytes(b"original")
+        item = {"src_relpath": str(source.relative_to(self.ws)), "category": "waste"}
+        items_path = self.ws / "items.json"
+        items_path.write_text(json.dumps([item, item]), encoding="utf-8")
+        self.cli("plan", "--items-file", str(items_path), expect_ok=False)
+        self.assertEqual(source.read_bytes(), b"original")
+
+    def test_failed_commit_restores_files_and_can_retry(self) -> None:
+        from local_simulator import growthfilm_cli as engine
+
+        self._init_default()
+        source = self.ws / engine.DIR_INBOX / "photo.jpg"
+        source.write_bytes(b"original")
+        plan = engine.cmd_plan(self.ws, [{
+            "src_relpath": str(source.relative_to(self.ws)), "category": "photo",
+            "taken_date": "2026-01-01",
+        }], None)
+        operation = plan["operations"][0]
+        target = self.ws / operation["dst_relpath"]
+        media_path = self.ws / engine.DIR_SYSTEM / "media_index.json"
+        before = media_path.read_bytes()
+        write_json = engine.write_json
+
+        def fail_after_media_write(path: Path, data: dict) -> None:
+            write_json(path, data)
+            if path == media_path:
+                raise OSError("模拟台账写入失败")
+
+        with patch.object(engine, "write_json", side_effect=fail_after_media_write):
+            with self.assertRaisesRegex(OSError, "模拟台账写入失败"):
+                engine.cmd_commit(self.ws, plan["plan_id"], True, None)
+        self.assertEqual(source.read_bytes(), b"original")
+        self.assertFalse(target.exists())
+        self.assertEqual(media_path.read_bytes(), before)
+        self.assertEqual(engine.get_audit_batches(self.ws), [])
+        result = engine.cmd_commit(self.ws, plan["plan_id"], True, None)
+        self.assertEqual(result["status"], "COMMITTED")
+        self.assertEqual(target.read_bytes(), b"original")
+
+    def test_rollback_keeps_later_records(self) -> None:
+        self._init_default()
+
+        def archive(name: str) -> str:
+            source = self.ws / "00_Inbox_待显影" / name
+            source.write_bytes(name.encode())
+            items_path = self.ws / "items.json"
+            items_path.write_text(json.dumps([{
+                "src_relpath": str(source.relative_to(self.ws)), "category": "photo",
+                "taken_date": "2026-01-01", "scene": name,
+            }]), encoding="utf-8")
+            plan = self.cli("plan", "--items-file", str(items_path))
+            return self.cli("commit", "--plan-id", plan["plan_id"], "--confirm")["batch_id"]
+
+        first = archive("first.jpg")
+        second = archive("second.jpg")
+        self.cli("health-event", "--date", "2026-01-04", "--symptom", "独立随记", "--medication", "")
+        self.cli("rollback", "--batch-id", first)
+        system = self.ws / ".skill_system"
+        media = json.loads((system / "media_index.json").read_text(encoding="utf-8"))["items"]
+        self.assertEqual([row["batch_id"] for row in media], [second])
+        self.assertTrue((self.ws / media[0]["relpath"]).is_file())
+        events = json.loads((system / "medical_events.json").read_text(encoding="utf-8"))["events"]
+        self.assertEqual([event["symptom"] for event in events], ["独立随记"])
 
     def test_tc10_hash_dedup_low_conf_ocr_and_medical_boundary(self) -> None:
         """TC-10：SHA256 哈希防重清爽隔离 + 低置信度 OCR 拦截 + 医疗边界拒绝开药。"""
